@@ -5,6 +5,8 @@ Spotarchive doesn't download anything itself. It hands each song of a setlist to
 - [SomeDL](#somedl) (`somedl`, the default): searches YouTube Music and tags the files with rich metadata.
 - [yt-dlp](#yt-dlp) (`ytdlp`, the default [fallback](#fallback-backend)): searches all of YouTube and tags the files with the setlist's metadata.
 
+Neither searches for [YouTube Music songs](downloading.md#youtube-music-songs): they download the song's own link.
+
 ## Fallback backend
 
 A song the main backend can't download is tried again with the *fallback* backend, right away, in the same run. This is set in [`[download]`](configuration.md#download) of the configuration file:
@@ -53,7 +55,7 @@ SomeDL runs once per song, in a temporary folder inside the playlist folder (`.s
 somedl --here --skip-file-check -- "First Artist - Song Title"
 ```
 
-- The search is the song's first artist and title from `setlist.csv`.
+- The search is the song's first artist and title from `setlist.csv`. For a [YouTube Music song](downloading.md#youtube-music-songs), the song's `youtube_url` is passed instead.
 - `--here` saves the file in the playlist folder as `Artist - Song`, overriding the output folder and file name template from your SomeDL config, so every song lands where Spotarchive expects it. With [`flat = false`](configuration.md#backendssomedl) Spotarchive passes `--output .` instead: SomeDL then uses the output template from its config, inside the playlist folder.
 - `--skip-file-check` makes SomeDL download the song even if it thinks a similar file exists: Spotarchive has already [decided the song is missing](downloading.md#skipping-songs-you-already-have).
 
@@ -94,7 +96,7 @@ With one thread, SomeDL's own messages appear in between Spotarchive's. With mor
 
 ## yt-dlp
 
-[yt-dlp](https://github.com/yt-dlp/yt-dlp) is the downloader SomeDL itself uses. On its own it searches regular YouTube rather than YouTube Music, so it finds uploads, live versions and songs that were never released there. It finds no music metadata, so Spotarchive tags its files with the setlist's: title, artists, album and release date from Spotify (no cover art or lyrics).
+[yt-dlp](https://github.com/yt-dlp/yt-dlp) is the downloader SomeDL itself uses. On its own it searches regular YouTube rather than YouTube Music, so it finds uploads, live versions and songs that were never released there. It finds no music metadata, so Spotarchive tags its files with the setlist's: title, artists, album and release date, as far as the setlist has them (no cover art or lyrics).
 
 ### Installing it
 
@@ -110,8 +112,8 @@ yt-dlp --ignore-config --extract-audio --audio-format mp3 --audio-quality 0 \
   --output "Artist - Song.%(ext)s" -- "ytsearch5:First Artist - Song Title"
 ```
 
-- The search is the song's first artist and title from `setlist.csv`, on YouTube.
-- Of the first [`search_results`](configuration.md#backendsytdlp) (5) videos, the first one whose length is within [`length_tolerance`](configuration.md#backendsytdlp) (30 seconds) of the song's length on Spotify is downloaded; live streams are skipped. This keeps out hour-long mixes and short clips. If none fits, the song fails with `no YouTube video within 30 s of the song's length among the first 5 results`. Set `length_tolerance = 0` to take the first result whatever its length.
+- The search is the song's first artist and title from `setlist.csv`, on YouTube. For a [YouTube Music song](downloading.md#youtube-music-songs), the song's `youtube_url` replaces `ytsearch5:...` and the only match filter is `!is_live`: the next two points don't apply, apart from skipping live streams.
+- Of the first [`search_results`](configuration.md#backendsytdlp) (5) videos, the first one whose length is within [`length_tolerance`](configuration.md#backendsytdlp) (30 seconds) of the song's length in the setlist is downloaded; live streams are skipped. This keeps out hour-long mixes and short clips. If none fits, the song fails with `no YouTube video within 30 s of the song's length among the first 5 results`. Set `length_tolerance = 0` to take the first result whatever its length.
 - The audio is converted to [`audio_format`](configuration.md#backendsytdlp) (`mp3` by default) at the best quality, and saved in the playlist folder as `Artist - Song`, with the setlist's names.
 - `--ignore-config`: yt-dlp's own config files aren't read, so the result is the same on every computer. Add options with [`extra_args`](configuration.md#backendsytdlp).
 - With a [YouTube login](#youtube-login), `--cookies <file>` is added, written and deleted the same way as for SomeDL.
@@ -198,7 +200,7 @@ Then register it in `BACKENDS` in [`src/spotarchive/backends/__init__.py`](../sr
 
 What a backend gets and must do:
 
-- `Song` carries the setlist row: `name`, `artists` (a tuple, first artist first), `album`, `release_date`, `duration_ms`, `isrc` and `spotify_url`. Use them to find the song; never download from Spotify.
+- `Song` carries the setlist row: `name`, `artists` (a tuple, first artist first), `album`, `release_date`, `duration_ms`, `isrc`, `spotify_url` and `youtube_url`. When `youtube_url` is set (a YouTube Music song), download that link; otherwise use the rest to find the song. Never download from Spotify.
 - `download` is only called for songs that are missing. A backend can be the main one or the [fallback](#fallback-backend); it doesn't need to know which: when it raises `DownloadFailed`, Spotarchive tries the next one. Spotarchive does the skipping and keeps the [download record](downloading.md#the-downloadsjson-record), so a backend doesn't need to remember anything between runs.
 - Return only the audio files created for this song, and only with an extension listed in `audio_extensions`: these are what the skip check looks for.
 - Put files in `folder`. Subfolders work too, as long as `download` returns the files' paths.

@@ -1,12 +1,12 @@
 # Authentication
 
-Spotarchive logs in to Spotify through a real browser window, the same way you would log in to the web player. It never sees or stores your password. A [YouTube login](#logging-in-to-youtube-optional) works the same way and is optional: it lets age-restricted songs download.
+Spotarchive logs in to Spotify through a real browser window, the same way you would log in to the web player. It never sees or stores your password. A [YouTube login](#logging-in-to-youtube-optional) also happens in a browser window. It's needed for your [YouTube Music playlists](fetching.md#youtube-music), and it lets age-restricted songs download. If you only use Spotify, it's optional, and if you only use YouTube Music, you don't need the Spotify login.
 
 ## Logging in
 
 ```bash
 spotarchive --login spotify    # or: spotarchive -l spotify
-spotarchive --login youtube    # optional, see below
+spotarchive --login youtube    # see below
 spotarchive --login youtube --cookies cookies.txt   # or import it from your browser
 spotarchive --login all        # both at once, see below
 spotarchive --login            # asks which site
@@ -20,7 +20,7 @@ Without a site, `--login` shows a list to pick Spotify, YouTube or all sites fro
 
 For Spotify, the login helper waits up to 10 minutes for you to log in. Closing the window before logging in cancels the login. If you open the web player without being logged in, the window stays open so you can still log in from there.
 
-Running plain `spotarchive` checks the saved login first and only opens the browser when there is no working login. When you're logged in to neither site, it first asks which to log in to, with the same list as `--login`:
+Running plain `spotarchive` checks a saved Spotify login first and only opens the browser if it doesn't work. If you're logged in to YouTube only, it doesn't ask you to log in to Spotify and goes on with YouTube Music. When you're logged in to neither site (an expired YouTube login doesn't count), it first asks which to log in to, with the same list as `--login`:
 
 ```text
 ? You're not logged in to any site yet. Which do you want to log in to?
@@ -50,7 +50,12 @@ Each login counts on its own: if only one of them worked (say you closed the win
 
 ## Logging in to YouTube (optional)
 
-The download helper finds songs on YouTube. YouTube only plays some of them (mostly ones marked age-restricted) to a logged-in, age-verified account, so without a login those songs fail. Logging in fixes that:
+The YouTube login does two things:
+
+- It lets Spotarchive [fetch your YouTube Music playlists](fetching.md#youtube-music), which doesn't work without it.
+- It lets age-restricted songs download. The download helpers get songs from YouTube, which only plays some of them (mostly ones marked age-restricted) to a logged-in, age-verified account.
+
+Without either need, you can skip it. To log in:
 
 ```bash
 spotarchive --login youtube    # or: spotarchive -l youtube
@@ -68,7 +73,7 @@ Unlike the Spotify window, this one has no DevTools port, so Spotarchive can't s
 Plain `spotarchive` offers the YouTube login after the Spotify one whenever there's no working YouTube login (none saved, or the saved one has expired), unless it has just [asked which sites to log in to](#logging-in):
 
 ```text
-? Log in to YouTube too? Some age-restricted songs only download with a login.
+? Log in to YouTube too? It's needed for your YouTube Music playlists, and some age-restricted songs only download with a login.
  » Yes, log in now
    No, not now
    No, and don't ask again
@@ -80,7 +85,7 @@ Plain `spotarchive` offers the YouTube login after the Spotify one whenever ther
 
 The question is only asked in a terminal, and only by plain `spotarchive`, never by `--fetch`, `--download` or `--meta`.
 
-Spotarchive itself never talks to YouTube with the login. It hands the cookies to the [download backend](backends.md#youtube-login), which passes them to its helper (SomeDL passes them on to yt-dlp). YouTube doesn't say when a login stops working, so Spotarchive only notices a login has expired from the cookies' expiry dates. If age-restricted songs keep failing while you're logged in, [log in again](#troubleshooting).
+Spotarchive uses the login in two places. [Fetching](fetching.md#where-the-data-comes-from) uses it to read your YouTube Music playlists. For downloads, it hands the cookies to the [download backend](backends.md#youtube-login), which passes them to its helper (SomeDL passes them on to yt-dlp). To decide whether you're logged in, Spotarchive only looks at the cookies' expiry dates, so a login YouTube has stopped accepting still counts. If fetching YouTube Music fails, or age-restricted songs keep failing while you're logged in, [log in again](#troubleshooting).
 
 ### Importing a YouTube login from your browser
 
@@ -115,7 +120,7 @@ Getting the first access token after logging in and [refreshing tokens](#how-tok
 
 ## What is stored
 
-The login is saved in `session.json` at the root of the download folder (default `data/session.json`), together with your [playlist selection](fetching.md#choosing-playlists):
+The login is saved in `session.json` at the root of the download folder (default `data/session.json`), together with your [playlist selections](fetching.md#choosing-playlists) for each site:
 
 | Item | Why |
 | --- | --- |
@@ -124,7 +129,7 @@ The login is saved in `session.json` at the root of the download folder (default
 | Access token and its expiry | The short-lived token the web player uses to read your library; reused until it expires. |
 | Query hashes | Identifiers of the web player's API requests, read from its JavaScript; see [where the data comes from](fetching.md#where-the-data-comes-from). Not secret. |
 | Your display name and user ID | Shown after logging in. |
-| youtube.com cookies | Only with the [YouTube login](#logging-in-to-youtube-optional). The cookies that keep you logged in to YouTube, handed to the download helper. Google's and other sites' cookies are never saved. |
+| youtube.com cookies | Only with the [YouTube login](#logging-in-to-youtube-optional). The cookies that keep you logged in to YouTube, used to read your YouTube Music playlists and handed to the download helper. Google's and other sites' cookies are never saved. |
 | YouTube user agent | The browser identity the YouTube cookies belong to (empty for an [imported](#importing-a-youtube-login-from-your-browser) login). |
 | Whether to offer the YouTube login | `false` once you've picked "don't ask again". |
 

@@ -19,8 +19,8 @@ yt_dir = "ytmusic"
 import_dir = "imports"
 
 [login]
-# Browser for the Spotify login window: "chrome", "edge", "brave", "vivaldi",
-# "opera" or "chromium". Empty: the first of Chrome, Edge and Playwright's
+# Browser for the Spotify and YouTube login windows: "chrome", "edge", "brave",
+# "vivaldi", "opera" or "chromium". Empty: the first of Chrome, Edge and Playwright's
 # bundled Chromium that is found.
 browser = ""
 
@@ -42,8 +42,8 @@ threads = 0
 #              downloaded it, else by the other one. yt-dlp finds no metadata
 #              and uses the setlist's. Falls back to "setlist" for helpers
 #              that can't tag files.
-#   "setlist"  Spotify's metadata from setlist.csv (title, artists, album,
-#              release date).
+#   "setlist"  The metadata in setlist.csv, from Spotify or YouTube Music
+#              (title, artists, album, release date).
 source = "backend"
 
 # Settings for each backend, under [backends.<name>].
@@ -68,8 +68,9 @@ executable = ""
 audio_format = "mp3"
 # How many YouTube search results to look through for a video of the right length.
 search_results = 5
-# Seconds a video may be shorter or longer than the song on Spotify (music
-# videos often have an intro). 0: any length.
+# Seconds a video may be shorter or longer than the song in the setlist (music
+# videos often have an intro). 0: any length. Not used for YouTube Music songs,
+# which are downloaded from their own link.
 length_tolerance = 30
 # Extra command-line options for every download, e.g. ["--sleep-requests", "1"].
 # yt-dlp's own config files are ignored.

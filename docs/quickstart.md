@@ -5,7 +5,7 @@
 
 ## Legal note
 
-Spotarchive never acquires music from Spotify. The only data taken from Spotify is information about the contents of your playlists. Audio is sourced through a download backend of your choice (currently SomeDL, with yt-dlp as the fallback; please feel free to request/implement other backends and open a PR)
+Spotarchive never acquires music from Spotify. The only data taken from Spotify is your account's name and ID and information about the contents of your playlists. Audio is sourced through a download backend of your choice (currently SomeDL, with yt-dlp as the fallback; please feel free to request/implement other backends and open a PR)
 
 ## Requirements
 
@@ -68,19 +68,21 @@ Spotarchive keeps its data in a `data/` folder inside the folder you run it from
 
 ## 2. Log in
 
+Log in to the sites you have playlists on: Spotify, YouTube Music or both. For Spotify:
+
 ```bash
 spotarchive --login spotify
 ```
 
 A browser window opens at Spotify's login page. Sign in; once Spotify forwards you to the web player, Spotarchive closes the window by itself, captures the session and caches it in the data folder. Running plain `spotarchive` starts this step automatically if there is no working login: logged in to no site at all, it asks whether to log in to Spotify, YouTube or all sites. Never share or commit the session file. Details: [Authentication](authentication.md).
 
-Optionally, log in to YouTube as well, so age-restricted songs can be downloaded:
+For your YouTube Music playlists, log in to YouTube. The same login lets age-restricted songs download, so it can be useful even if you only use Spotify:
 
 ```bash
 spotarchive --login youtube
 ```
 
-Sign in to Google in the window that opens, and close the window yourself once YouTube shows you logged in. `spotarchive --login all` does both logins in one window, a tab each; close it once you've finished both ([details](authentication.md#logging-in-to-all-sites-at-once)). Plain `spotarchive` offers this after the Spotify login (yes, not now, or don't ask again). If the window doesn't work for you, `spotarchive --login youtube --cookies cookies.txt` imports a login exported from your own browser. Details: [Logging in to YouTube](authentication.md#logging-in-to-youtube-optional).
+Sign in to Google in the window that opens, and close the window yourself once YouTube shows you logged in. `spotarchive --login all` does both logins in one window, a tab each; close it once you've finished both ([details](authentication.md#logging-in-to-all-sites-at-once)). When you already have a Spotify login, plain `spotarchive` offers this (yes, not now, or don't ask again). If the window doesn't work for you, `spotarchive --login youtube --cookies cookies.txt` imports a login exported from your own browser. Details: [Logging in to YouTube](authentication.md#logging-in-to-youtube-optional).
 
 
 > [!NOTE]
@@ -92,7 +94,7 @@ Sign in to Google in the window that opens, and close the window yourself once Y
 spotarchive --fetch
 ```
 
-Choose which playlists to cache. Each gets a folder under the download folder (default `data/`, e.g. `data/MyPlaylistName/`) containing a `setlist.csv` with name, artist, album, release date and date added (plus duration and Spotify link). Use `--fetch --noselect` (`-fn`) to reuse your previous selection. Details: [Fetching playlists](fetching.md).
+Choose which playlists to cache. If you're logged in to both sites, Spotarchive first asks whether to use YouTube Music, Spotify or all sites; name one to skip the question (`spotarchive -f youtube`). Each playlist gets a folder in its site's folder (by default `data/spotify/MyPlaylistName/` or `data/ytmusic/MyPlaylistName/`) containing a `setlist.csv` with each song's name, artist, album, dates, duration and link, as far as the site provides them. Use `--fetch --noselect` (`-fn`) to reuse your previous selection. Details: [Fetching playlists](fetching.md).
 
 ## 4. Download
 
@@ -100,7 +102,7 @@ Choose which playlists to cache. Each gets a folder under the download folder (d
 spotarchive --download
 ```
 
-SomeDL finds each song of your setlists on YouTube Music and saves it into the playlist's folder. Several songs download at once (`-t N` sets how many; `-t 1` shows SomeDL's own output). Songs already present are skipped, so running it again only downloads what's new or failed before. `spotarchive -fnd` refreshes your setlists and downloads in one go. Details: [Downloading](downloading.md).
+SomeDL downloads each song of your setlists into the playlist's folder: YouTube Music songs from their own link, Spotify songs after finding them on YouTube Music. Several songs download at once (`-t N` sets how many; `-t 1` shows SomeDL's own output). Songs already present are skipped, so running it again only downloads what's new or failed before. `spotarchive -fnd` refreshes your setlists and downloads in one go. Details: [Downloading](downloading.md).
 
 ## 5. Fix the metadata
 
@@ -108,7 +110,7 @@ SomeDL finds each song of your setlists on YouTube Music and saves it into the p
 spotarchive --meta
 ```
 
-Gives the downloaded songs proper tags (title, artists, album, ...), from the download helper (default) or from Spotify's metadata in the setlists. `spotarchive -dm` downloads and fixes in one go. Details: [Metadata cleanup](metadata.md).
+Gives the downloaded songs proper tags (title, artists, album, ...), from the download helper (default) or from the metadata in the setlists. `spotarchive -dm` downloads and fixes in one go. Details: [Metadata cleanup](metadata.md).
 
 ## 6. Everything at once
 
@@ -116,12 +118,12 @@ Gives the downloaded songs proper tags (title, artists, album, ...), from the do
 spotarchive
 ```
 
-Checks GitHub for a newer version first and asks before installing it. Then it logs in if needed (and offers the optional YouTube login), fetches (asking which playlists), downloads and fixes the metadata.
+Checks GitHub for a newer version first and asks before installing it. Then it logs in if needed (or offers the YouTube login), asks which site to use if you're logged in to both, fetches (asking which playlists), downloads and fixes the metadata.
 
 To update at any time, run `spotarchive --update` (`-u`). Details: [Updating](updating.md).
 
 ## Next steps
 
-See [Configuration](configuration.md) to change the download folder, the audio format or where the tags come from.
+See [Configuration](configuration.md) to change the download and playlist folders, the audio format or where the tags come from.
 
 Back to the [documentation index](README.md).
