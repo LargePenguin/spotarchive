@@ -18,6 +18,11 @@ There are two ways to find out when the login is done:
   decrypts its own cookie store, which nothing else can do reliably (e.g.
   Chrome's app-bound cookie encryption on Windows).
 
+Several sites can be logged in to at once (:func:`capture_logins`): one
+unwatched window with a tab per site's login page. The profile is read once
+after the user closes it, and each site's login is judged on its own, so one
+failing doesn't lose the other.
+
 Each site (see :mod:`spotarchive.spotify.auth` and
 :mod:`spotarchive.youtube.auth`) supplies its login URL, which pages count
 as "logged in", which cookies to keep and which of them prove a login.
@@ -183,9 +188,11 @@ def login_browser(playwright, browser: str | None = None) -> Path | str:
 
 
 def login_browser_command(
-    executable: Path | str, profile_dir: Path, url: str, debug_port: bool = True, headless: bool = False
+    executable: Path | str, profile_dir: Path, url: str | list[str], debug_port: bool = True,
+    headless: bool = False,
 ) -> list[str]:
-    """A plain (not automated) browser window on its own profile.
+    """A plain (not automated) browser window on its own profile, with a tab
+    per *url* (one, or a list).
 
     The DevTools port (picked by the browser, see :func:`read_debug_port`)
     only lets spotarchive see which page the window is on; nothing attaches
@@ -211,7 +218,7 @@ def login_browser_command(
         "--password-store=basic",
         "--use-mock-keychain",
         *([] if headless else ["--new-window"]),
-        url,
+        *([url] if isinstance(url, str) else url),
     ]
 
 
@@ -234,7 +241,8 @@ class BrowserProcess:
     """The login window, started as a plain browser process."""
 
     def __init__(
-        self, executable: Path | str, profile_dir: Path, url: str, debug_port: bool = True, headless: bool = False
+        self, executable: Path | str, profile_dir: Path, url: str | list[str], debug_port: bool = True,
+        headless: bool = False,
     ):
         self.profile_dir = profile_dir
         try:
@@ -267,7 +275,7 @@ class BrowserProcess:
 
 
 def open_login_browser(
-    executable: Path | str, profile_dir: Path, url: str, debug_port: bool = True
+    executable: Path | str, profile_dir: Path, url: str | list[str], debug_port: bool = True
 ) -> LoginWindow:
     return BrowserProcess(executable, profile_dir, url, debug_port)
 
@@ -354,14 +362,14 @@ def _wait_for_close(window: LoginWindow, timeout_s: int) -> None:
         time.sleep(POLL_MS / 1000)
 
 
-def _read_profile_login(
+def _read_profile_cookies(
     playwright,
     executable: Path | str,
     profile_dir: Path,
-    site: LoginSite,
     open_headless: Callable[[Path | str, Path], LoginWindow],
 ) -> tuple[list[dict], str]:
-    """Read the login from the closed window's profile, with the same browser started headless."""
+    """All cookies of the closed window's profile and the browser's user agent,
+    read with the same browser started headless."""
     (profile_dir / DEBUG_PORT_FILE).unlink(missing_ok=True)
     reader = open_headless(executable, profile_dir)
     try:
@@ -373,7 +381,7 @@ def _read_profile_login(
         browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
         try:
             cdp = browser.new_browser_cdp_session()
-            cookies = site.keep_cookies(browser.contexts[0].cookies())
+            cookies = browser.contexts[0].cookies()
             user_agent = cdp.send("Browser.getVersion")["userAgent"]
             cdp.send("Browser.close")
         finally:
@@ -383,37 +391,63 @@ def _read_profile_login(
                 pass
     finally:
         reader.close()
-    if not site.has_login(cookies):
-        raise LoginCancelled(f"The browser was closed before the {site.name} login finished.")
     return cookies, user_agent
+
+
+def site_login(site: LoginSite, cookies: list[dict], user_agent: str) -> tuple[list[dict], str]:
+    """*site*'s kept cookies from a profile's *cookies*; LoginCancelled when they hold no login."""
+    kept = site.keep_cookies(cookies)
+    if not site.has_login(kept):
+        raise LoginCancelled(f"The browser was closed before the {site.name} login finished.")
+    return kept, user_agent
+
+
+def _close_instruction(sites: list[LoginSite]) -> str:
+    if len(sites) == 1:
+        name = sites[0].name
+        return (
+            f"Log in to {name} in the browser window that just opened, "
+            f"then close the window once {name} shows you're logged in."
+        )
+    names = " and ".join([", ".join(s.name for s in sites[:-1]), sites[-1].name])
+    return (
+        f"Log in to {names} in the tabs of the browser window that just opened (one tab each), "
+        "then close the window once you've finished all the logins."
+    )
 
 
 def _capture_unwatched(
     playwright,
     executable: Path | str,
     profile_dir: Path,
-    site: LoginSite,
+    sites: list[LoginSite],
     timeout_s: int,
     on_status: Callable[[str], None],
     open_browser: Callable[..., LoginWindow],
     open_headless: Callable[[Path | str, Path], LoginWindow],
-) -> tuple[list[dict], str]:
+) -> list[tuple[list[dict], str] | AuthError]:
+    """One window without a DevTools port, a tab per site; per site its login or why there's none."""
     from playwright.sync_api import Error as PlaywrightError
 
-    window = open_browser(executable, profile_dir, site.login_url, debug_port=False)
-    on_status(
-        f"Log in to {site.name} in the browser window that just opened, "
-        f"then close the window once {site.name} shows you're logged in."
-    )
+    urls = [s.login_url for s in sites]
+    window = open_browser(executable, profile_dir, urls[0] if len(urls) == 1 else urls, debug_port=False)
+    on_status(_close_instruction(sites))
     try:
         _wait_for_close(window, timeout_s)
     finally:
         window.close()
     on_status("Reading the login from the browser profile...")
     try:
-        return _read_profile_login(playwright, executable, profile_dir, site, open_headless)
+        cookies, user_agent = _read_profile_cookies(playwright, executable, profile_dir, open_headless)
     except PlaywrightError as exc:
         raise AuthError(f"Reading the login failed: {str(exc).splitlines()[0]}") from exc
+    results: list[tuple[list[dict], str] | AuthError] = []
+    for site in sites:
+        try:
+            results.append(site_login(site, cookies, user_agent))
+        except AuthError as exc:
+            results.append(exc)
+    return results
 
 
 def prepare_profile(profile_dir: Path) -> None:
@@ -454,9 +488,12 @@ def capture_login(
         executable = login_browser(p, browser)
         on_status(describe_browser(executable))
         if not site.watch_window:
-            return _capture_unwatched(
-                p, executable, profile_dir, site, timeout_s, on_status, open_browser, open_headless
+            (result,) = _capture_unwatched(
+                p, executable, profile_dir, [site], timeout_s, on_status, open_browser, open_headless
             )
+            if isinstance(result, AuthError):
+                raise result
+            return result
         window = open_browser(executable, profile_dir, site.login_url)
         on_status(
             f"Log in to {site.name} in the browser window that just opened; "
@@ -468,6 +505,38 @@ def capture_login(
             raise AuthError(f"Reading the login failed: {str(exc).splitlines()[0]}") from exc
         finally:
             window.close()
+
+
+def capture_logins(
+    sites: list[LoginSite],
+    profile_dir: Path,
+    timeout_s: int = LOGIN_TIMEOUT_S,
+    on_status: Callable[[str], None] = lambda msg: None,
+    open_browser: Callable[..., LoginWindow] = open_login_browser,
+    browser: str | None = None,
+    open_headless: Callable[[Path | str, Path], LoginWindow] = open_headless_browser,
+) -> list[tuple[list[dict], str] | AuthError]:
+    """Let the user log in to several *sites* in one browser window, a tab each.
+
+    The window is unwatched (no DevTools port, whatever the sites'
+    ``watch_window``: one of them may be Google's sign-in): the user closes
+    it once all the logins are done, then the profile is read. Returns, in
+    the order of *sites*, each one's kept cookies and the user agent, or the
+    :class:`AuthError` saying why it holds no login, so the logins that did
+    work can be kept. Problems that hit every site (no browser, the window
+    left open too long, the profile unreadable) are raised. The other
+    arguments are those of :func:`capture_login`.
+    """
+    from playwright.sync_api import sync_playwright
+
+    profile_dir = Path(profile_dir).resolve()
+    prepare_profile(profile_dir)
+    with sync_playwright() as p:
+        executable = login_browser(p, browser)
+        on_status(describe_browser(executable))
+        return _capture_unwatched(
+            p, executable, profile_dir, list(sites), timeout_s, on_status, open_browser, open_headless
+        )
 
 
 def describe_browser(executable: Path | str) -> str:

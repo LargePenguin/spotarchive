@@ -23,6 +23,8 @@ from spotarchive.spotify.auth import (  # noqa: E402
     read_debug_port,
     refresh_session,
 )
+from spotarchive import login  # noqa: E402
+from spotarchive.session import YouTubeSession  # noqa: E402
 from spotarchive.youtube import auth as youtube_auth  # noqa: E402
 
 GOOD_COOKIE = "dummy-cookie"
@@ -276,3 +278,57 @@ def test_youtube_login_closed_without_logging_in(tmp_path):
             tmp_path / "profile", timeout_s=30,
             open_browser=fake_user(log_in=False, site=fake_youtube, steps=lambda page, url: page.goto(url)),
         )
+
+
+def fake_both(context):
+    """Spotify's and YouTube's fakes in one browser."""
+    spotify_routes, youtube_routes = [], []
+
+    class Recorder:
+        def __init__(self, routes):
+            self.routes = routes
+
+        def route(self, pattern, handler):
+            self.routes.append(handler)
+
+    fake_spotify(Recorder(spotify_routes))
+    fake_youtube(Recorder(youtube_routes))
+
+    def handle(route):
+        host = urlparse(route.request.url).hostname or ""
+        is_youtube = host.endswith(("youtube.com", "google.com"))
+        (youtube_routes if is_youtube else spotify_routes)[0](route)
+
+    context.route("**/*", handle)
+
+
+def both_users(log_in_spotify):
+    """A user with a tab per login page, who logs in to YouTube and maybe Spotify."""
+    def steps(page, urls):
+        assert isinstance(urls, list) and len(urls) == 2
+        spotify_url, youtube_url = urls
+        youtube_user(page, youtube_url)
+        other = page.context.new_page()
+        spotify_user(log_in_spotify, False)(other, spotify_url)
+    return steps
+
+
+@pytest.mark.parametrize("log_in_spotify", [True, False])
+def test_login_all_in_one_window(tmp_path, log_in_spotify):
+    open_browser = fake_user(log_in=True, site=fake_both, steps=both_users(log_in_spotify))
+    results = login.interactive_login_all(
+        tmp_path / "profile", timeout_s=30, open_browser=open_browser, configure_context=fake_spotify,
+    )
+    # One window, without a DevTools port (Google's sign-in refuses one).
+    assert len(open_browser.windows) == 1
+    assert not open_browser.windows[0].debug_port_enabled
+    youtube = results["youtube"]
+    assert isinstance(youtube, YouTubeSession) and youtube_auth.is_logged_in(youtube)
+    assert all(c["domain"].endswith("youtube.com") for c in youtube.cookies)
+    spotify = results["spotify"]
+    if log_in_spotify:
+        assert isinstance(spotify, SpotifySession) and spotify.access_token == "dummy-token"
+        assert all(c["domain"].endswith("spotify.com") for c in spotify.cookies)
+    else:
+        # The YouTube login is still there to keep.
+        assert isinstance(spotify, LoginCancelled)

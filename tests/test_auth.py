@@ -149,6 +149,13 @@ def test_unwatched_login_window_has_no_debug_port(tmp_path):
     assert "--new-window" in cmd
 
 
+def test_login_window_with_a_tab_per_site(tmp_path):
+    urls = [LOGIN_URL, "https://accounts.example.com/login"]
+    cmd = login_browser_command(Path("/fake/chrome"), tmp_path / "profile", urls, debug_port=False)
+    assert cmd[-2:] == urls
+    assert cmd.index("--new-window") < cmd.index(LOGIN_URL)
+
+
 def test_headless_profile_reader_command(tmp_path):
     cmd = login_browser_command(Path("/fake/chrome"), tmp_path / "profile", "about:blank", headless=True)
     assert "--headless=new" in cmd and "--remote-debugging-port=0" in cmd

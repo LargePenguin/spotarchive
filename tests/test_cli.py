@@ -7,7 +7,7 @@ from spotarchive.backends import BackendUnavailable
 from spotarchive.download import RECORD_FILENAME
 from spotarchive.session import PlaylistState, SessionStore, SpotifySession, YouTubeSession
 from spotarchive.setlist import read_setlist
-from spotarchive.spotify.auth import LoginRequired
+from spotarchive.spotify.auth import LoginCancelled, LoginRequired
 from spotarchive.spotify.client import RateLimited, SpotifyApiError
 from spotarchive.spotify.models import Playlist, Track
 
@@ -147,7 +147,7 @@ def test_vanished_playlist_is_dropped(logged_in, fake_client, monkeypatch):
 
 def test_fetch_without_login_asks_to_log_in(tmp_path, capsys):
     assert cli.main(["-f"], data_dir=tmp_path) == 1
-    assert "--login" in capsys.readouterr().out
+    assert "spotarchive -l all" in " ".join(capsys.readouterr().out.split())
 
 
 def fake_login(monkeypatch, calls):
@@ -170,9 +170,19 @@ def test_default_run_logs_in_when_needed_then_fetches(tmp_path, fake_client, mon
     calls = []
     fake_login(monkeypatch, calls)
     choose(monkeypatch, ["p1"])
+    questions = answer_prompts(monkeypatch, "spotify")
     assert cli.main([], data_dir=tmp_path) == 0
     assert calls == [1]
+    # Asked which site to log in to; the YouTube login isn't offered on top.
+    assert [values for _, values, _ in questions] == [["spotify", "youtube", "all"]]
     assert (tmp_path / "spotify" / "Road Trip" / "setlist.csv").exists()
+
+
+def test_default_run_without_any_login_or_terminal_says_how_to_log_in(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "interactive_login", lambda *a, **kw: pytest.fail("should not log in"))
+    assert cli.main([], data_dir=tmp_path) == 1
+    out = " ".join(capsys.readouterr().out.split())
+    assert "spotarchive -l spotify" in out and "spotarchive -l all" in out
 
 
 def test_default_run_skips_login_when_it_works(logged_in, fake_client, monkeypatch):
@@ -541,8 +551,91 @@ def test_login_without_site_asks_which(tmp_path, monkeypatch):
     fake_youtube_login(monkeypatch, calls)
     questions = answer_prompts(monkeypatch, "youtube")
     assert cli.main(["-l"], data_dir=tmp_path) == 0
-    assert questions[0][1] == ["spotify", "youtube"]
+    assert questions[0][1] == ["spotify", "youtube", "all"]
     assert calls
+
+
+def fake_login_all(monkeypatch, calls, spotify=None, youtube=None):
+    """``login_all`` logging in to both, or failing with the *spotify*/*youtube* error."""
+    def login_all(profile_dir, on_status=None, browser=None):
+        calls.append(profile_dir.name)
+        return {
+            "spotify": spotify or SpotifySession(cookies=[], user_agent="dummy-agent", access_token="dummy-token"),
+            "youtube": youtube or youtube_session(),
+        }
+
+    monkeypatch.setattr(cli, "login_all", login_all)
+    monkeypatch.setattr(cli, "youtube_login", lambda *a, **kw: pytest.fail("should log in to all at once"))
+    monkeypatch.setattr(cli, "interactive_login", lambda *a, **kw: pytest.fail("should log in to all at once"))
+
+
+@pytest.mark.parametrize("argv", [["-l", "all"], ["-l", "ALL"]])
+def test_login_all_saves_both_sessions(tmp_path, fake_client, monkeypatch, capsys, argv):
+    calls = []
+    fake_login_all(monkeypatch, calls)
+    assert cli.main(argv, data_dir=tmp_path) == 0
+    # One window, on the profile of the YouTube login (neither has a DevTools port).
+    assert calls == [cli.YOUTUBE_PROFILE_DIRNAME]
+    store = SessionStore.load(tmp_path)
+    assert store.youtube == youtube_session()
+    assert store.spotify.display_name == "Fake User"
+    out = capsys.readouterr().out
+    assert "Logged in to Spotify as Fake User" in out and "Logged in to YouTube" in out
+
+
+def test_login_without_site_can_choose_all(tmp_path, fake_client, monkeypatch):
+    calls = []
+    fake_login_all(monkeypatch, calls)
+    answer_prompts(monkeypatch, "all")
+    assert cli.main(["-l"], data_dir=tmp_path) == 0
+    assert calls
+    store = SessionStore.load(tmp_path)
+    assert store.spotify is not None and store.youtube is not None
+
+
+def test_login_all_keeps_youtube_when_spotify_fails(tmp_path, fake_client, monkeypatch, capsys):
+    fake_login_all(monkeypatch, [], spotify=LoginCancelled("The browser was closed before the Spotify login finished."))
+    store = SessionStore.load(tmp_path)
+    store.offer_youtube_login = False
+    store.save()
+    assert cli.main(["-l", "all"], data_dir=tmp_path) == 0
+    store = SessionStore.load(tmp_path)
+    assert store.youtube == youtube_session()
+    assert store.offer_youtube_login is True
+    assert store.spotify is None
+    out = " ".join(capsys.readouterr().out.split())
+    assert "The Spotify login didn't work" in out and "spotarchive -l spotify" in out
+
+
+def test_login_all_keeps_spotify_when_youtube_fails(tmp_path, fake_client, monkeypatch, capsys):
+    fake_login_all(monkeypatch, [], youtube=LoginCancelled("The browser was closed before the YouTube login finished."))
+    assert cli.main(["-l", "all"], data_dir=tmp_path) == 0
+    store = SessionStore.load(tmp_path)
+    assert store.spotify.display_name == "Fake User"
+    assert store.youtube is None
+    out = " ".join(capsys.readouterr().out.split())
+    assert "The YouTube login didn't work" in out and "spotarchive -l youtube" in out
+
+
+def test_login_all_keeps_youtube_when_the_spotify_profile_fails(tmp_path, fake_client, monkeypatch):
+    fake_login_all(monkeypatch, [])
+    fake_client._user_ok = False
+    assert cli.main(["-l", "all"], data_dir=tmp_path) == 1
+    store = SessionStore.load(tmp_path)
+    assert store.youtube == youtube_session()
+    assert store.spotify is not None
+
+
+def test_login_all_fails_when_neither_works(tmp_path, monkeypatch, capsys):
+    fake_login_all(
+        monkeypatch, [],
+        spotify=LoginCancelled("Spotify not finished."), youtube=LoginCancelled("YouTube not finished."),
+    )
+    assert cli.main(["-l", "all"], data_dir=tmp_path) == 1
+    store = SessionStore.load(tmp_path)
+    assert store.spotify is None and store.youtube is None
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Spotify not finished." in out and "YouTube not finished." in out
 
 
 def test_login_without_site_and_terminal_fails(tmp_path, capsys):
@@ -584,7 +677,7 @@ def test_cookie_file_without_youtube_login_fails(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("argv", [["--cookies", "c.txt"], ["-l", "spotify", "--cookies", "c.txt"],
-                                  ["-f", "--cookies", "c.txt"]])
+                                  ["-l", "all", "--cookies", "c.txt"], ["-f", "--cookies", "c.txt"]])
 def test_cookies_needs_youtube_login(tmp_path, argv):
     with pytest.raises(SystemExit):
         cli.main(argv, data_dir=tmp_path)

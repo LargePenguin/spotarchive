@@ -108,6 +108,11 @@ def interactive_login(
     cookies, user_agent = capture_login(
         YOUTUBE, profile_dir, timeout_s, on_status, open_browser, browser, open_headless
     )
+    return finish_login(cookies, user_agent)
+
+
+def finish_login(cookies: list[dict], user_agent: str) -> YouTubeSession:
+    """The session for a login just captured from the browser."""
     return YouTubeSession(
         cookies=cookies,
         user_agent=normalize_user_agent(user_agent),

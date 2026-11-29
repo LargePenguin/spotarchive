@@ -7,6 +7,7 @@ from spotarchive import cli, ui
 from spotarchive.session import PlaylistState, SessionStore
 from spotarchive.setlist import read_setlist
 from spotarchive.sites import parse_site
+from spotarchive.spotify.auth import LoginCancelled
 from spotarchive.spotify.models import Playlist, Track
 from spotarchive.youtube.client import YouTubeApiError
 from test_cli import (  # noqa: F401 (fixtures)
@@ -15,6 +16,7 @@ from test_cli import (  # noqa: F401 (fixtures)
     fake_backend,
     fake_client,
     fake_login,
+    fake_login_all,
     fake_youtube_login,
     logged_in,
     youtube_session,
@@ -272,15 +274,39 @@ def test_download_of_a_site_with_nothing_fetched(both, capsys):
 def test_default_run_asks_for_the_site_after_logging_in(tmp_path, fake_client, fake_youtube, fake_backend,
                                                          monkeypatch):
     calls = []
-    fake_login(monkeypatch, calls)
-    fake_youtube_login(monkeypatch, calls)
+    fake_login_all(monkeypatch, calls)
     choose_per_site(monkeypatch, ["p1"], ["PL1"])
-    questions = answer_prompts(monkeypatch, "yes", "youtube")
+    questions = answer_prompts(monkeypatch, "all", "youtube")
     assert cli.main([], data_dir=tmp_path) == 0
-    # Spotify's login, then YouTube's, then which site.
-    assert calls == [1, "browser-profile-youtube"]
-    assert [values for _, values, _ in questions] == [["yes", "no", "never"], ["youtube", "spotify", "all"]]
+    # Which sites to log in to (both at once, no extra YouTube offer), then which site to use.
+    assert calls == ["browser-profile-youtube"]
+    assert [values for _, values, _ in questions] == [["spotify", "youtube", "all"], ["youtube", "spotify", "all"]]
     assert fake_backend.requested == ["Song Y"]
+
+
+def test_default_run_without_any_login_can_log_in_to_youtube_only(tmp_path, fake_youtube, fake_backend,
+                                                                   monkeypatch):
+    calls = []
+    fake_youtube_login(monkeypatch, calls)
+    monkeypatch.setattr(cli, "interactive_login", lambda *a, **kw: pytest.fail("should not log in to Spotify"))
+    choose_per_site(monkeypatch, [], ["PL1"])
+    questions = answer_prompts(monkeypatch, "youtube")
+    assert cli.main([], data_dir=tmp_path) == 0
+    assert calls == ["browser-profile-youtube"]
+    assert len(questions) == 1
+    assert fake_backend.requested == ["Song Y"]
+
+
+def test_default_run_keeps_the_login_that_worked(tmp_path, fake_client, fake_youtube, fake_backend, monkeypatch,
+                                                 capsys):
+    fake_login_all(monkeypatch, [], spotify=LoginCancelled("The browser was closed before the Spotify login finished."))
+    choose_per_site(monkeypatch, [], ["PL1"])
+    # Only YouTube is logged in afterwards, so the site isn't asked.
+    questions = answer_prompts(monkeypatch, "all")
+    assert cli.main([], data_dir=tmp_path) == 0
+    assert len(questions) == 1
+    assert fake_backend.requested == ["Song Y"]
+    assert "The Spotify login didn't work" in capsys.readouterr().out
 
 
 def test_default_run_with_only_a_youtube_login(tmp_path, fake_youtube, fake_backend, monkeypatch, capsys):

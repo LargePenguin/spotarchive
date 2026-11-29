@@ -8,10 +8,11 @@ Spotarchive logs in to Spotify through a real browser window, the same way you w
 spotarchive --login spotify    # or: spotarchive -l spotify
 spotarchive --login youtube    # optional, see below
 spotarchive --login youtube --cookies cookies.txt   # or import it from your browser
+spotarchive --login all        # both at once, see below
 spotarchive --login            # asks which site
 ```
 
-Without a site, `--login` shows a list to pick Spotify or YouTube from (arrow keys, enter). When there's no terminal to ask in (e.g. in a script), name the site.
+Without a site, `--login` shows a list to pick Spotify, YouTube or all sites from (arrow keys, enter). When there's no terminal to ask in (e.g. in a script), name the site.
 
 1. A browser window opens at Spotify's login page.
 2. Log in as usual (email, phone, Google, Facebook, Apple or a one-time code all work), solving a captcha if Spotify asks for one.
@@ -19,9 +20,33 @@ Without a site, `--login` shows a list to pick Spotify or YouTube from (arrow ke
 
 For Spotify, the login helper waits up to 10 minutes for you to log in. Closing the window before logging in cancels the login. If you open the web player without being logged in, the window stays open so you can still log in from there.
 
-Running plain `spotarchive` checks the saved login first and only opens the browser when there is no working login.
+Running plain `spotarchive` checks the saved login first and only opens the browser when there is no working login. When you're logged in to neither site, it first asks which to log in to, with the same list as `--login`:
+
+```text
+? You're not logged in to any site yet. Which do you want to log in to?
+ » Spotify
+   YouTube
+   All sites (one browser window, a tab each)
+```
+
+Without a terminal to ask in, it stops and tells you to run `spotarchive --login` with a site. Picking one site doesn't offer the [YouTube login](#logging-in-to-youtube-optional) on top in the same run.
 
 The login window is an ordinary browser window with a profile of its own (it doesn't touch your normal browser profile or its logins). Spotarchive doesn't control it while you log in: automated browsers get stuck in endless captchas on Spotify's login page. It only asks the window, through a local DevTools port, which page it's on; it connects to the window to read the cookies once you've reached the web player. The profile is kept, so Spotify recognizes the device the next time you log in.
+
+## Logging in to all sites at once
+
+```bash
+spotarchive --login all        # or: spotarchive -l all
+```
+
+1. One browser window opens with two tabs: Spotify's login page and Google's sign-in page for YouTube.
+2. Log in to each, in its tab.
+3. Once both show you logged in (Spotify's web player, and YouTube with your avatar at the top right), **close the window yourself**.
+4. Spotarchive then reads both logins from the window's profile, the way it does for [YouTube](#logging-in-to-youtube-optional), and gets Spotify's first token.
+
+This window has no DevTools port, because Google's sign-in refuses a browser with one, so Spotarchive doesn't close it for you, even once the Spotify login is done. It uses the YouTube login's profile (`browser-profile-youtube/`, see [what is stored](#what-is-stored)) and waits up to 10 minutes for you to close the window.
+
+Each login counts on its own: if only one of them worked (say you closed the window before finishing the YouTube sign-in), that one is saved and you get a warning naming the one that didn't, with the command to retry it (`spotarchive --login youtube`). Only when neither worked does the login fail.
 
 ## Logging in to YouTube (optional)
 
@@ -40,7 +65,7 @@ It uses the same browser as the Spotify login (see [which browser is used](#whic
 
 Unlike the Spotify window, this one has no DevTools port, so Spotarchive can't see which page it's on and doesn't close it for you. Google's sign-in refuses any browser with such a port open ("This browser or app may not be secure"), whichever browser it is, because the port makes the browser report itself as automated. If closing the window doesn't work for you, or Google still refuses the sign-in, [import the login from your own browser](#importing-a-youtube-login-from-your-browser) instead.
 
-Plain `spotarchive` offers the YouTube login after the Spotify one whenever there's no working YouTube login (none saved, or the saved one has expired):
+Plain `spotarchive` offers the YouTube login after the Spotify one whenever there's no working YouTube login (none saved, or the saved one has expired), unless it has just [asked which sites to log in to](#logging-in):
 
 ```text
 ? Log in to YouTube too? Some age-restricted songs only download with a login.
@@ -127,10 +152,11 @@ If the cookies themselves have expired (Spotify only issues a logged-out token),
 - **"The browser was closed before the login finished"**: the window was closed before you were logged in; run `spotarchive --login spotify` (or `youtube`) again. If a browser window from a previous attempt is still open, close it first.
 - **The window doesn't close after logging in**: Spotarchive waits for the window to reach `open.spotify.com`. If Spotify leaves you on an account page instead, open <https://open.spotify.com/> in the same window.
 - **"The saved Spotify login has expired"**: run `spotarchive --login spotify`.
-- **"unknown login site"**: `--login` takes `spotify` or `youtube`. Since it takes a site, it can't be combined with other short options in one group: write `spotarchive -l spotify -f`, not `-lf`.
+- **"unknown login site"**: `--login` takes `spotify`, `youtube` or `all`. Since it takes a site, it can't be combined with other short options in one group: write `spotarchive -l spotify -f`, not `-lf`.
 - **Age-restricted songs fail although you're logged in to YouTube** (yt-dlp says the video is age-restricted, or asks you to sign in): the login may have been invalidated, for example because you logged out of that Google account on all devices or changed its password. Run `spotarchive --login youtube` again. The account also needs to be age-verified with Google.
 - **The YouTube window doesn't close after signing in**: that's expected; close it yourself once YouTube shows you logged in. If Google leaves you on an account page instead, open <https://www.youtube.com/> in the same window first.
 - **"The browser was closed before the YouTube login finished"**: no YouTube login was found in the window's profile. Make sure YouTube itself (not only Google's account page) showed you logged in before closing the window, and try again.
+- **"The Spotify login didn't work" / "The YouTube login didn't work"** after `--login all`: the other login was saved; log in to the one named with `spotarchive --login spotify` (or `youtube`). **"Neither login worked"**: both tabs were closed before their logins finished.
 - **Google says "This browser or app may not be secure"**: Google refused the login window. Try another browser with the [`browser` setting](#which-browser-is-used), or [import the login from your own browser](#importing-a-youtube-login-from-your-browser).
 - **"... holds no YouTube login"** (with `--cookies`): the file has no unexpired `SAPISID` cookie for youtube.com. Export it again while logged in to youtube.com, in the Netscape `cookies.txt` format.
 - **"Spotify is rate-limiting this login's requests"**: Spotify refused the request with `429`. Short waits (up to a minute) are retried automatically with a message for each wait. If Spotify asks for a longer wait, Spotarchive stops right away and says how long. The login is still saved, so run Spotarchive again later without logging in again.

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import requests
 
-from spotarchive import __version__, config, override, ui, update
+from spotarchive import __version__, config, login, override, ui, update
 from spotarchive.backends import (
     IMPORT_BACKEND,
     BackendUnavailable,
@@ -40,7 +40,7 @@ from spotarchive.importer import (
     prepare_import,
 )
 from spotarchive.meta import PlaylistMeta, fix_playlist_metadata
-from spotarchive.session import SessionError, SessionStore
+from spotarchive.session import SessionError, SessionStore, SpotifySession, YouTubeSession
 from spotarchive.sites import ALL, SITE_ARGUMENTS, SITES, SPOTIFY, YOUTUBE, label, parse_site
 from spotarchive.spotify.auth import (
     AuthError,
@@ -53,13 +53,17 @@ from spotarchive.tags import TAGGABLE_EXTENSIONS
 from spotarchive.youtube import auth as youtube_auth
 from spotarchive.youtube.client import YouTubeApiError, YouTubeMusicClient
 
-# Profiles of the login browser windows, next to session.json.
+# Profiles of the login browser windows, next to session.json. Logging in to
+# all sites at once uses YouTube's: like YouTube's own, that window has no
+# DevTools port.
 BROWSER_PROFILE_DIRNAME = "browser-profile"
 YOUTUBE_PROFILE_DIRNAME = "browser-profile-youtube"
-LOGIN_SITES = ("spotify", "youtube")
+LOGIN_SITES = ("spotify", "youtube", ALL)
 YOUTUBE_LOGIN_HINT = "You can log in to YouTube any time with `spotarchive -l youtube`."
-# The tests replace this.
+LOGIN_COMMANDS = "`spotarchive -l spotify`, `spotarchive -l youtube` or `spotarchive -l all`"
+# The tests replace these.
 youtube_login = youtube_auth.interactive_login
+login_all = login.interactive_login_all
 
 
 class CliError(Exception):
@@ -75,14 +79,16 @@ def build_parser() -> argparse.ArgumentParser:
             "backend. No audio is ever taken from Spotify."
         ),
         epilog=(
-            "With no options: check for updates, log in if needed (offering the YouTube login), "
+            "With no options: check for updates, log in if needed (asking to which sites when "
+            "logged in to none, else offering the YouTube login), "
             "ask which site to use when logged in to both, fetch, download, then fix the metadata. "
             "-f, -d and -m take a SITE (spotify, youtube or all) instead of asking."
         ),
     )
     parser.add_argument(
         "-l", "--login", nargs="?", const=True, metavar="SITE",
-        help="log in to SITE (spotify or youtube) in a browser window; asks which without SITE",
+        help="log in to SITE (spotify, youtube or all: both, in two tabs of one browser window) "
+             "in a browser window; asks which without SITE",
     )
     parser.add_argument(
         "--cookies", type=Path, metavar="FILE",
@@ -190,9 +196,7 @@ def choose_sites(store: SessionStore, requested: str | None, need_login: bool) -
         return list(SITES)
     available = logged_in if logged_in or need_login else list(SITES)
     if not available:
-        raise CliError(
-            "Not logged in to any site; run `spotarchive --login spotify` or `spotarchive --login youtube` first."
-        )
+        raise CliError(f"Not logged in to any site; log in first with {LOGIN_COMMANDS}.")
     if requested == ALL or len(available) == 1:
         return available
     if not ui.can_prompt():
@@ -242,7 +246,7 @@ def _duration(seconds: float) -> str:
 
 
 def run_login(store: SessionStore, site: str | bool, browser: str = "", cookies: Path | None = None) -> None:
-    """``--login [SITE]``: log in to *site*, or ask which (``True``).
+    """``--login [SITE]``: log in to *site* (``"all"``: every site), or ask which (``True``).
 
     With *cookies* (``--cookies``) the YouTube login comes from that file.
     """
@@ -250,19 +254,22 @@ def run_login(store: SessionStore, site: str | bool, browser: str = "", cookies:
         import_youtube_cookies(store, cookies)
         return
     if site is True:
-        site = choose_login_site()
-    if site == "youtube":
+        site = choose_login_site("Which site do you want to log in to?")
+    if site == ALL:
+        run_all_logins(store, browser)
+    elif site == YOUTUBE:
         run_youtube_login(store, browser)
     else:
         run_spotify_login(store, browser)
 
 
-def choose_login_site() -> str:
+def choose_login_site(question: str) -> str:
+    """``spotify``, ``youtube`` or ``all``, asked; without a terminal an error saying how to choose."""
     if not ui.can_prompt():
-        raise CliError("Say which site to log in to: `spotarchive -l spotify` or `spotarchive -l youtube`.")
+        raise CliError(f"Say which site to log in to: {LOGIN_COMMANDS}.")
     site = ui.choose_one(
-        "Which site do you want to log in to?",
-        [("Spotify", "spotify"), ("YouTube", "youtube")],
+        question,
+        [("Spotify", SPOTIFY), ("YouTube", YOUTUBE), ("All sites (one browser window, a tab each)", ALL)],
     )
     if site is None:
         raise KeyboardInterrupt
@@ -276,12 +283,52 @@ def run_spotify_login(store: SessionStore, browser: str = "") -> None:
         )
         # Keep the login even if the next request fails (e.g. rate limiting).
         store.save()
-        status.update("Loading your Spotify profile...")
+    _load_spotify_profile(store)
+
+
+def _load_spotify_profile(store: SessionStore) -> None:
+    """Fill in the user of the Spotify login just saved."""
+    with ui.working("Loading your Spotify profile..."):
         user = make_client(store).current_user()
     store.spotify.user_id = user.get("id")
     store.spotify.display_name = user.get("display_name") or user.get("id")
     store.save()
     ui.ok(f"Logged in to Spotify as {store.spotify.display_name}.")
+
+
+def run_all_logins(store: SessionStore, browser: str = "") -> None:
+    """Log in to Spotify and YouTube in one browser window.
+
+    Each login that worked is saved even when the other didn't, which only
+    gets a warning; it's an error when neither worked.
+    """
+    with ui.working("Opening a browser for the Spotify and YouTube logins...") as status:
+        results = login_all(
+            store.path.parent / YOUTUBE_PROFILE_DIRNAME, on_status=status.update, browser=browser or None
+        )
+    spotify, youtube = results[SPOTIFY], results[YOUTUBE]
+    if isinstance(spotify, AuthError) and isinstance(youtube, AuthError):
+        raise AuthError(f"Neither login worked. Spotify: {spotify} YouTube: {youtube}")
+    if isinstance(youtube, YouTubeSession):
+        store.youtube = youtube
+        store.offer_youtube_login = True
+    if isinstance(spotify, SpotifySession):
+        store.spotify = spotify
+    # Before loading the Spotify profile, which may fail (e.g. rate limiting).
+    store.save()
+    if isinstance(youtube, AuthError):
+        ui.warn(f"The YouTube login didn't work ({youtube}); try again with `spotarchive -l youtube`.")
+    else:
+        ui.ok(_YOUTUBE_LOGGED_IN)
+    if isinstance(spotify, AuthError):
+        ui.warn(f"The Spotify login didn't work ({spotify}); try again with `spotarchive -l spotify`.")
+    else:
+        _load_spotify_profile(store)
+
+
+_YOUTUBE_LOGGED_IN = (
+    "Logged in to YouTube; your YouTube Music playlists and age-restricted songs can be downloaded now."
+)
 
 
 def run_youtube_login(store: SessionStore, browser: str = "") -> None:
@@ -292,7 +339,7 @@ def run_youtube_login(store: SessionStore, browser: str = "") -> None:
     # Someone who logged in wants to hear about it when the login expires.
     store.offer_youtube_login = True
     store.save()
-    ui.ok("Logged in to YouTube; your YouTube Music playlists and age-restricted songs can be downloaded now.")
+    ui.ok(_YOUTUBE_LOGGED_IN)
 
 
 def import_youtube_cookies(store: SessionStore, path: Path) -> None:
@@ -332,18 +379,23 @@ def offer_youtube_login(store: SessionStore, browser: str = "") -> None:
         ui.warn(f"The YouTube login didn't work ({exc}); continuing without it. {YOUTUBE_LOGIN_HINT}")
 
 
-def ensure_login(store: SessionStore, browser: str = "") -> None:
+def ensure_login(store: SessionStore, browser: str = "") -> bool:
     """Run the login helper unless the saved login still works.
 
     Someone logged in to YouTube only isn't made to log in to Spotify:
-    their YouTube Music playlists work without it.
+    their YouTube Music playlists work without it. Someone logged in to
+    neither is asked which site(s) to log in to; then True is returned (the
+    YouTube login needn't be offered again).
     """
     if store.spotify is None:
         if youtube_auth.is_logged_in(store.youtube):
             ui.info("Not logged in to Spotify, so only YouTube Music is used; `spotarchive -l spotify` logs in.")
-            return
-        run_spotify_login(store, browser)
-        return
+            return False
+        if store.youtube is not None:
+            ui.warn("The saved YouTube login has expired.")
+        site = choose_login_site("You're not logged in to any site yet. Which do you want to log in to?")
+        run_login(store, site, browser)
+        return True
     try:
         with ui.working("Checking the saved Spotify login..."):
             make_client(store).current_user()
@@ -353,6 +405,7 @@ def ensure_login(store: SessionStore, browser: str = "") -> None:
     except (AuthError, SpotifyApiError) as exc:
         ui.warn(f"The saved Spotify login doesn't work ({exc}).")
         run_spotify_login(store, browser)
+    return False
 
 
 def run_fetch(store: SessionStore, data_dir: Path, settings: Config, noselect: bool,
@@ -878,7 +931,7 @@ def main(argv: list[str] | None = None, data_dir: Path | None = None) -> int:
     if isinstance(args.login, str):
         args.login = args.login.lower()
         if args.login not in LOGIN_SITES:
-            parser.error(f"unknown login site {args.login!r}: use `-l spotify` or `-l youtube`")
+            parser.error(f"unknown login site {args.login!r}: use `-l spotify`, `-l youtube` or `-l all`")
     if args.cookies is not None:
         if args.login is True:
             args.login = "youtube"
@@ -933,8 +986,8 @@ def main(argv: list[str] | None = None, data_dir: Path | None = None) -> int:
             run_login(store, args.login, settings.login_browser, args.cookies)
         sites: list[str] = []
         if plain:
-            ensure_login(store, settings.login_browser)
-            offer_youtube_login(store, settings.login_browser)
+            if not ensure_login(store, settings.login_browser):
+                offer_youtube_login(store, settings.login_browser)
             # After the login: which sites there are to choose from depends on it.
             sites = choose_sites(store, None, need_login=True)
             run_fetch(store, data_dir, settings, noselect=False, sites=sites)

@@ -231,6 +231,13 @@ def interactive_login(
     """
     cookies, user_agent = capture_login(SPOTIFY, profile_dir, timeout_s, on_status, open_browser, browser)
     on_status("Logged in; getting an access token...")
+    return finish_login(cookies, user_agent, configure_context)
+
+
+def finish_login(
+    cookies: list[dict], user_agent: str, configure_context: Callable[[object], None] | None = None
+) -> SpotifySession:
+    """The session for a login just captured from the browser, with its first token."""
     session = SpotifySession(cookies=cookies, user_agent=normalize_user_agent(user_agent))
     try:
         return refresh_session(session, configure_context=configure_context)
