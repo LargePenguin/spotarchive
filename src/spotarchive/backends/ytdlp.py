@@ -132,7 +132,8 @@ class YtDlpBackend(DownloadBackend):
     def match_filter(self, song: Song) -> str:
         """yt-dlp's --match-filters: no live streams, and a length close to the song's."""
         rules = ["!is_live"]
-        if self.length_tolerance and song.duration_ms:
+        # A song's own link is the right video, whatever its length.
+        if self.length_tolerance and song.duration_ms and not song.youtube_url:
             seconds = song.duration_ms / 1000
             low = max(0, int(seconds - self.length_tolerance))
             high = int(seconds + self.length_tolerance + 1)
@@ -151,8 +152,9 @@ class YtDlpBackend(DownloadBackend):
             "--max-downloads", "1",
             "--paths", str(staging), "--output", template,
         ]
-        # The search query is a single argument.
-        return self._command(options, f"ytsearch{self.search_results}:{query}", cookies, color, newline)
+        # The search query is a single argument; a YouTube Music song is downloaded from its own link.
+        target = song.youtube_url or f"ytsearch{self.search_results}:{query}"
+        return self._command(options, target, cookies, color, newline)
 
     def _command(self, options: list[str], target: str, cookies: Path | None, color: bool,
                  newline: bool) -> list[str]:
@@ -321,6 +323,8 @@ class YtDlpBackend(DownloadBackend):
         write_setlist_tags(file, song)
 
     def _not_found(self, song: Song) -> str:
+        if song.youtube_url:
+            return f"nothing was downloaded from {song.youtube_url}"
         if self.length_tolerance and song.duration_ms:
             return (f"no YouTube video within {self.length_tolerance} s of the song's length "
                     f"among the first {self.search_results} results")

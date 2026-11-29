@@ -5,9 +5,14 @@
 # missing setting, or a missing file, means the default shown here.
 # All settings: docs/configuration.md
 
-# Folder that holds session.json and one folder per playlist. A relative path
-# is relative to the folder you run spotarchive in.
+# Folder that holds session.json, the logs and the folders below. A relative
+# path is relative to the folder you run spotarchive in.
 data_dir = "data"
+# Folders that hold one folder per Spotify playlist and per YouTube Music
+# playlist. An absolute path (or one starting with ~) is used as it is.
+# Otherwise, it is assumed to be a path relative to data_dir.
+spotify_dir = "spotify"
+yt_dir = "ytmusic"
 # Folder that links imported with `spotarchive -d LINK` go to. An absolute path
 # (or one starting with ~) is used as it is. Otherwise, it is assumed to be a
 # path relative to data_dir.

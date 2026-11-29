@@ -231,6 +231,21 @@ def test_hidden_folders_and_browser_profiles_are_skipped(tmp_path):
     assert override.find_copies(tmp_path, QUERY, frozenset({".mp3"})).copies == []
 
 
+def test_finds_copies_in_each_sites_folder(tmp_path, url_backend, capsys):
+    right = track("Right Song")
+    # As fetching lays them out: a folder per site, a folder per playlist in it.
+    spotify = playlist(tmp_path / "spotify", "One", [right], [f"{QUERY}.mp3"])
+    youtube = playlist(tmp_path / "ytmusic", "One", [Track("Right Song", ["Fake Artist"],
+                                                           youtube_url="https://music.youtube.com/watch?v=x")])
+
+    assert run(tmp_path) == 0
+
+    assert is_new(spotify / f"{QUERY}.mp3")
+    # Fetched there but not downloaded yet: said so, nothing replaced.
+    assert audio(youtube) == []
+    assert "Not downloaded yet in" in " ".join(capsys.readouterr().out.split())
+
+
 @pytest.mark.parametrize("tracks", [[], [track("Right Song")]])
 def test_nothing_to_replace_downloads_nothing(tmp_path, url_backend, tracks):
     playlist(tmp_path, "One", tracks)

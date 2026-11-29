@@ -43,13 +43,20 @@ def check_link(link: str) -> str:
     return link
 
 
-def check_imports_root(store: SessionStore, data_dir: Path, root: Path) -> Path:
-    """*root*, the folder imports go to; refused while a Spotify playlist has it or a folder around it."""
-    top = folder_in_data_dir(data_dir, root)
-    owned = bool(top) and any((s.folder or "").casefold() == top.casefold() for s in store.playlists.values())
+def check_imports_root(store: SessionStore, site_folders: dict[str, Path], root: Path) -> Path:
+    """*root*, the folder imports go to; refused while a playlist has it or a folder around it.
+
+    *site_folders* maps each site to the folder its playlist folders are in.
+    """
+    owned = False
+    for site, folder in site_folders.items():
+        top = folder_in_data_dir(folder, root)
+        owned = owned or bool(top) and any(
+            (s.folder or "").casefold() == top.casefold() for s in store.playlists_of(site).values()
+        )
     if owned or (root / SETLIST_FILENAME).is_file():
         raise ImportRefused(
-            f"{root} holds a Spotify playlist, but imported links go there. Run `spotarchive --fetch`, "
+            f"{root} holds a playlist, but imported links go there. Run `spotarchive --fetch`, "
             "which moves a playlist of yours out of it; if the folder stays, rename or move it yourself."
         )
     return root

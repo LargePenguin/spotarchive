@@ -99,6 +99,16 @@ def test_command_searches_youtube_for_a_video_as_long_as_the_song(tmp_path):
     assert "--cookies" not in cmd
 
 
+def test_command_downloads_a_youtube_music_song_from_its_link(tmp_path):
+    url = "https://music.youtube.com/watch?v=dummy-id"
+    song = Song("Song A", ("Fake Artist",), duration_ms=200_000, youtube_url=url)
+    cmd = backend().command(song, tmp_path)
+    assert cmd[-2:] == ["--", url]
+    # It is the right video: no length filter.
+    assert cmd[cmd.index("--match-filters") + 1] == "!is_live"
+    assert cmd[cmd.index("--output") + 1] == "Fake Artist - Song A.%(ext)s"
+
+
 def test_length_filter_can_be_turned_off_and_needs_a_length(tmp_path):
     assert backend(length_tolerance=0).match_filter(SONG) == "!is_live"
     assert backend().match_filter(Song("Song A", ("Fake Artist",))) == "!is_live"

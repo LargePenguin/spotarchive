@@ -67,7 +67,7 @@ def fake_client(monkeypatch):
 def choose(monkeypatch, ids):
     seen = {}
 
-    def fake_choose(playlists, preselected):
+    def fake_choose(playlists, preselected, **_):
         seen["preselected"] = preselected
         return ids
 
@@ -79,8 +79,8 @@ def test_fetch_writes_setlists_and_selection(logged_in, fake_client, monkeypatch
     choose(monkeypatch, ["p1", "p2"])
     assert cli.main(["--fetch"], data_dir=logged_in) == 0
 
-    assert [r["name"] for r in read_setlist(logged_in / "Road Trip")] == ["Song A", "Song B"]
-    assert [r["name"] for r in read_setlist(logged_in / "Focus_Work")] == ["Song C"]
+    assert [r["name"] for r in read_setlist(logged_in / "spotify" / "Road Trip")] == ["Song A", "Song B"]
+    assert [r["name"] for r in read_setlist(logged_in / "spotify" / "Focus_Work")] == ["Song C"]
     store = SessionStore.load(logged_in)
     assert store.selected_ids() == ["p1", "p2"]
     assert store.playlists["p2"].folder == "Focus_Work"
@@ -97,12 +97,12 @@ def test_fetch_preselects_previous_choice(logged_in, fake_client, monkeypatch):
 def test_noselect_reuses_previous_selection(logged_in, fake_client, monkeypatch):
     choose(monkeypatch, ["p2"])
     cli.main(["-f"], data_dir=logged_in)
-    (logged_in / "Focus_Work" / "setlist.csv").unlink()
+    (logged_in / "spotify" / "Focus_Work" / "setlist.csv").unlink()
     monkeypatch.setattr(ui, "choose_playlists", lambda *a: pytest.fail("should not prompt"))
 
     assert cli.main(["-fn"], data_dir=logged_in) == 0
-    assert (logged_in / "Focus_Work" / "setlist.csv").exists()
-    assert not (logged_in / "Road Trip").exists()
+    assert (logged_in / "spotify" / "Focus_Work" / "setlist.csv").exists()
+    assert not (logged_in / "spotify" / "Road Trip").exists()
 
 
 def test_noselect_without_previous_selection_fails(logged_in, fake_client):
@@ -117,19 +117,19 @@ def test_noselect_requires_fetch(logged_in):
 def test_renamed_playlist_moves_its_folder(logged_in, fake_client, monkeypatch):
     choose(monkeypatch, ["p1"])
     cli.main(["-f"], data_dir=logged_in)
-    (logged_in / "Road Trip" / "song.mp3").write_bytes(b"fake")
+    (logged_in / "spotify" / "Road Trip" / "song.mp3").write_bytes(b"fake")
 
     fake_client._playlists = [Playlist("p1", "Road Trip 2024"), PLAYLISTS[1]]
     cli.main(["-fn"], data_dir=logged_in)
-    assert (logged_in / "Road Trip 2024" / "song.mp3").exists()
-    assert not (logged_in / "Road Trip").exists()
+    assert (logged_in / "spotify" / "Road Trip 2024" / "song.mp3").exists()
+    assert not (logged_in / "spotify" / "Road Trip").exists()
 
 
 def test_failed_playlist_doesnt_stop_others(logged_in, fake_client, monkeypatch):
     fake_client._failing = {"p1"}
     choose(monkeypatch, ["p1", "p2"])
     assert cli.main(["-f"], data_dir=logged_in) == 1
-    assert (logged_in / "Focus_Work" / "setlist.csv").exists()
+    assert (logged_in / "spotify" / "Focus_Work" / "setlist.csv").exists()
 
 
 def test_cancelled_selection_exits_130(logged_in, fake_client, monkeypatch):
@@ -172,7 +172,7 @@ def test_default_run_logs_in_when_needed_then_fetches(tmp_path, fake_client, mon
     choose(monkeypatch, ["p1"])
     assert cli.main([], data_dir=tmp_path) == 0
     assert calls == [1]
-    assert (tmp_path / "Road Trip" / "setlist.csv").exists()
+    assert (tmp_path / "spotify" / "Road Trip" / "setlist.csv").exists()
 
 
 def test_default_run_skips_login_when_it_works(logged_in, fake_client, monkeypatch):
@@ -221,7 +221,7 @@ def test_default_run_downloads_after_fetching(logged_in, fake_client, fake_backe
     choose(monkeypatch, ["p1"])
     assert cli.main([], data_dir=logged_in) == 0
     assert fake_backend.requested == ["Song A", "Song B"]
-    assert (logged_in / "Road Trip" / "YT Fake Artist - Song A.mp3").exists()
+    assert (logged_in / "spotify" / "Road Trip" / "YT Fake Artist - Song A.mp3").exists()
 
 
 def test_download_skips_songs_already_there(logged_in, fake_client, fake_backend, monkeypatch):
@@ -230,7 +230,7 @@ def test_download_skips_songs_already_there(logged_in, fake_client, fake_backend
     assert fake_backend.requested == ["Song A", "Song B", "Song C"]
 
     fake_backend.requested.clear()
-    (logged_in / "Road Trip" / "YT Fake Artist - Song B.mp3").unlink()
+    (logged_in / "spotify" / "Road Trip" / "YT Fake Artist - Song B.mp3").unlink()
     assert cli.main(["-d"], data_dir=logged_in) == 0
     assert fake_backend.requested == ["Song B"]
 
@@ -240,7 +240,7 @@ def test_download_doesnt_need_spotify(logged_in, fake_client, fake_backend, monk
     cli.main(["-f"], data_dir=logged_in)
     monkeypatch.setattr(cli, "make_client", lambda store: pytest.fail("should not talk to Spotify"))
     assert cli.main(["--download"], data_dir=logged_in) == 0
-    record = json.loads((logged_in / "Focus_Work" / RECORD_FILENAME).read_text(encoding="utf-8"))
+    record = json.loads((logged_in / "spotify" / "Focus_Work" / RECORD_FILENAME).read_text(encoding="utf-8"))
     assert [s["files"] for s in record["songs"].values()] == [["YT Song C.mp3"]]
 
 
@@ -266,7 +266,7 @@ def test_download_before_fetch_fails(logged_in, capsys):
 def test_download_reports_missing_setlist(logged_in, fake_client, fake_backend, monkeypatch, capsys):
     choose(monkeypatch, ["p1", "p2"])
     cli.main(["-f"], data_dir=logged_in)
-    (logged_in / "Road Trip" / "setlist.csv").unlink()
+    (logged_in / "spotify" / "Road Trip" / "setlist.csv").unlink()
     assert cli.main(["-d"], data_dir=logged_in) == 1
     assert fake_backend.requested == ["Song C"]
     assert "1 playlists have no setlist" in capsys.readouterr().out
@@ -329,7 +329,7 @@ def test_threads_come_from_the_config(logged_in, fake_client, fake_backend, monk
     assert fake_backend.shown == [False, False]
     # --threads wins over the config.
     fake_backend.shown.clear()
-    (logged_in / "Road Trip" / "YT Fake Artist - Song A.mp3").unlink()
+    (logged_in / "spotify" / "Road Trip" / "YT Fake Artist - Song A.mp3").unlink()
     assert cli.main(["-d", "-t", "1", "-c", str(path)], data_dir=logged_in) == 0
     assert fake_backend.shown == [True]
 
@@ -361,7 +361,7 @@ def test_default_run_fixes_metadata_after_downloading(logged_in, fake_client, mo
     choose(monkeypatch, ["p1"])
     assert cli.main([], data_dir=logged_in) == 0
     # The fake backend can't tag, so the setlist's metadata is used.
-    assert song_tags(logged_in / "Road Trip" / "YT Fake Artist - Song A.mp3")["title"] == ["Song A"]
+    assert song_tags(logged_in / "spotify" / "Road Trip" / "YT Fake Artist - Song A.mp3")["title"] == ["Song A"]
     assert "Road Trip: 2 fixed, 0 already fine" in capsys.readouterr().out
 
 
@@ -380,7 +380,7 @@ def test_meta_source_from_config(logged_in, fake_client, fake_backend, monkeypat
     choose(monkeypatch, ["p1"])
     assert cli.main(["-fdm", "--config", str(path)], data_dir=logged_in) == 0
     assert fake_backend.tagged == []
-    assert song_tags(logged_in / "Road Trip" / "YT Fake Artist - Song B.mp3")["artist"] == ["Fake Artist"]
+    assert song_tags(logged_in / "spotify" / "Road Trip" / "YT Fake Artist - Song B.mp3")["artist"] == ["Fake Artist"]
 
 
 def test_meta_still_runs_when_a_download_failed(logged_in, fake_client, fake_backend, monkeypatch, capsys):
@@ -599,11 +599,13 @@ def test_default_run_offers_youtube_login(logged_in, fake_client, fake_backend, 
     calls = []
     fake_youtube_login(monkeypatch, calls)
     choose(monkeypatch, ["p1"])
-    questions = answer_prompts(monkeypatch, "yes")
+    # Logged in to both sites then: which one is asked next.
+    questions = answer_prompts(monkeypatch, "yes", "spotify")
     assert cli.main([], data_dir=logged_in) == 0
     question, values, instruction = questions[0]
     assert values == ["yes", "no", "never"]
     assert "spotarchive -l youtube" in instruction
+    assert questions[1][1] == ["youtube", "spotify", "all"]
     assert calls
     # The new login reaches the backend.
     assert fake_backend.youtube_login == youtube_session()
@@ -644,9 +646,10 @@ def test_default_run_doesnt_offer_when_logged_in(logged_in, fake_client, monkeyp
     store.youtube = youtube_session()
     store.save()
     choose(monkeypatch, [])
-    questions = answer_prompts(monkeypatch)
+    questions = answer_prompts(monkeypatch, "spotify")
     assert cli.main([], data_dir=logged_in) == 0
-    assert questions == []
+    # Only which site to use.
+    assert [values for _, values, _ in questions] == [["youtube", "spotify", "all"]]
 
 
 def test_default_run_offers_again_when_youtube_login_expired(logged_in, fake_client, monkeypatch, capsys):

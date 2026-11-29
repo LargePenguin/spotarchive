@@ -16,7 +16,7 @@ from spotarchive import cli, importer, ui
 from spotarchive.backends import DownloadEvents, DownloadFailed, ImportItem, ImportListing, TaggingFailed, util, ytdlp
 from spotarchive.backends.ytdlp import YtDlpBackend, parse_listing
 from spotarchive.download import RECORD_FILENAME, load_record
-from spotarchive.session import PlaylistState, SessionStore, YouTubeSession
+from spotarchive.session import PlaylistState, SessionStore, SpotifySession, YouTubeSession
 from spotarchive.setlist import read_setlist
 from spotarchive.tags import embed_cover, write_tags
 from spotarchive.spotify.models import Playlist, Track
@@ -354,7 +354,13 @@ def test_download_arguments(argv, expected):
     assert (args.download, args.link, args.threads) == expected
 
 
-# --- the imports folder and Spotify playlists
+# --- the imports folder and the playlists' folders
+
+
+def spotify_login(data):
+    store = SessionStore.load(data)
+    store.spotify = SpotifySession(cookies=[], user_agent="dummy-agent", access_token="dummy-token")
+    return store
 
 
 @pytest.mark.parametrize("claim", ["state", "setlist"])
@@ -363,11 +369,23 @@ def test_import_refuses_a_playlists_folder(fake, ytdlp_backend, tmp_path, claim)
         store = SessionStore.load(tmp_path)
         store.playlists["p1"] = PlaylistState(name="Imports", selected=False, folder="Imports")
         store.save()
+        argv = use_import_dir(tmp_path, "spotify/imports")
     else:
         (tmp_path / "imports").mkdir()
         (tmp_path / "imports" / "setlist.csv").write_text("name\n", encoding="utf-8")
-    assert cli.main(["-d", VIDEO], data_dir=tmp_path) == 1
+        argv = []
+    assert cli.main(["-d", VIDEO, *argv], data_dir=tmp_path) == 1
     assert not fake.lists
+
+
+def test_import_ignores_a_playlist_named_like_the_imports_folder(fake, ytdlp_backend, tmp_path):
+    # Its folder is in spotify_dir (or yt_dir), not next to the imports folder.
+    store = SessionStore.load(tmp_path)
+    store.playlists["p1"] = PlaylistState(name="imports", selected=True, folder="imports")
+    store.youtube_playlists["y1"] = PlaylistState(name="imports", selected=True, folder="imports")
+    store.save()
+    assert cli.main(["-d", VIDEO], data_dir=tmp_path) == 0
+    assert (tmp_path / "imports" / "Fake Artist - Fake Song.mp3").is_file()
 
 
 class FakeClient:
@@ -383,36 +401,40 @@ class FakeClient:
 
 @pytest.mark.parametrize("selected", [["p1", "p2"], ["p2"]])
 def test_fetch_moves_a_playlist_out_of_the_imports_folder(tmp_path, monkeypatch, selected):
-    # As left by a version without imports.
-    store = SessionStore.load(tmp_path)
+    # The import folder was set to one a playlist already had.
+    argv = use_import_dir(tmp_path, "spotify/imports")
+    spotify = tmp_path / "spotify"
+    store = spotify_login(tmp_path)
     store.playlists["p1"] = PlaylistState(name="imports", selected=True, folder="imports")
     store.save()
-    (tmp_path / "imports").mkdir()
-    (tmp_path / "imports" / "setlist.csv").write_text("name\n", encoding="utf-8")
-    (tmp_path / "imports" / "song.mp3").write_bytes(b"fake")
+    (spotify / "imports").mkdir(parents=True)
+    (spotify / "imports" / "setlist.csv").write_text("name\n", encoding="utf-8")
+    (spotify / "imports" / "song.mp3").write_bytes(b"fake")
 
     client = FakeClient([Playlist("p1", "imports"), Playlist("p2", "Road Trip")])
     monkeypatch.setattr(cli, "make_client", lambda store: client)
-    monkeypatch.setattr(ui, "choose_playlists", lambda playlists, preselected: selected)
-    assert cli.main(["-f"], data_dir=tmp_path) == 0
+    monkeypatch.setattr(ui, "choose_playlists", lambda playlists, preselected, **_: selected)
+    assert cli.main(["-f", *argv], data_dir=tmp_path) == 0
 
     assert SessionStore.load(tmp_path).playlists["p1"].folder == "imports (p1)"
-    assert (tmp_path / "imports (p1)" / "song.mp3").is_file()
-    assert not (tmp_path / "imports").exists()
-    root = tmp_path / "imports"
-    assert importer.check_imports_root(SessionStore.load(tmp_path), tmp_path, root) == root
-    assert read_setlist(tmp_path / "Road Trip")
+    assert (spotify / "imports (p1)" / "song.mp3").is_file()
+    assert not (spotify / "imports").exists()
+    root = spotify / "imports"
+    assert importer.check_imports_root(SessionStore.load(tmp_path), {"spotify": spotify}, root) == root
+    assert read_setlist(spotify / "Road Trip")
 
 
 def test_fetch_leaves_imports_alone(tmp_path, monkeypatch):
-    (tmp_path / "imports").mkdir()
-    (tmp_path / "imports" / RECORD_FILENAME).write_text("{}", encoding="utf-8")
+    argv = use_import_dir(tmp_path, "spotify/imports")
+    spotify_login(tmp_path).save()
+    (tmp_path / "spotify" / "imports").mkdir(parents=True)
+    (tmp_path / "spotify" / "imports" / RECORD_FILENAME).write_text("{}", encoding="utf-8")
     client = FakeClient([Playlist("p1", "Imports")])
     monkeypatch.setattr(cli, "make_client", lambda store: client)
-    monkeypatch.setattr(ui, "choose_playlists", lambda playlists, preselected: ["p1"])
-    assert cli.main(["-f"], data_dir=tmp_path) == 0
+    monkeypatch.setattr(ui, "choose_playlists", lambda playlists, preselected, **_: ["p1"])
+    assert cli.main(["-f", *argv], data_dir=tmp_path) == 0
     assert SessionStore.load(tmp_path).playlists["p1"].folder == "Imports (p1)"
-    assert [p.name for p in (tmp_path / "imports").iterdir()] == [RECORD_FILENAME]
+    assert [p.name for p in (tmp_path / "spotify" / "imports").iterdir()] == [RECORD_FILENAME]
 
 
 def use_import_dir(tmp_path, value):
@@ -434,9 +456,9 @@ def test_import_into_a_configured_folder(fake, ytdlp_backend, tmp_path, absolute
 
 def test_import_refuses_a_playlists_folder_around_the_import_folder(fake, ytdlp_backend, tmp_path):
     store = SessionStore.load(tmp_path)
-    store.playlists["p1"] = PlaylistState(name="Music", selected=False, folder="Music")
+    store.youtube_playlists["y1"] = PlaylistState(name="Music", selected=False, folder="Music")
     store.save()
-    assert cli.main(["-d", VIDEO, *use_import_dir(tmp_path, "music/links")], data_dir=tmp_path) == 1
+    assert cli.main(["-d", VIDEO, *use_import_dir(tmp_path, "ytmusic/music/links")], data_dir=tmp_path) == 1
     assert not fake.lists
 
 
@@ -448,15 +470,17 @@ def test_unusable_import_folder_is_an_error(fake, ytdlp_backend, tmp_path):
 
 @pytest.mark.parametrize("value, folders", [
     # The folder around a nested import folder is kept free, "imports" no longer is.
-    ("music/links", {"p1": "Music (p1)", "p2": "imports"}),
-    # Outside the data folder: nothing is kept free.
+    ("spotify/music/links", {"p1": "Music (p1)", "p2": "imports"}),
+    # Outside the site's folder: nothing is kept free.
+    ("imports", {"p1": "Music", "p2": "imports"}),
     (None, {"p1": "Music", "p2": "imports"}),
 ])
 def test_fetch_keeps_the_configured_import_folder_free(tmp_path, monkeypatch, value, folders):
     data = tmp_path / "data"
+    spotify_login(data).save()
     value = value or (tmp_path / "outside" / "Music").as_posix()
     client = FakeClient([Playlist("p1", "Music"), Playlist("p2", "imports")])
     monkeypatch.setattr(cli, "make_client", lambda store: client)
-    monkeypatch.setattr(ui, "choose_playlists", lambda playlists, preselected: ["p1", "p2"])
+    monkeypatch.setattr(ui, "choose_playlists", lambda playlists, preselected, **_: ["p1", "p2"])
     assert cli.main(["-f", *use_import_dir(tmp_path, value)], data_dir=data) == 0
     assert {pid: s.folder for pid, s in SessionStore.load(data).playlists.items()} == folders

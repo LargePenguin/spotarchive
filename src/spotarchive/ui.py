@@ -101,8 +101,11 @@ def choose_one(question: str, choices: list[tuple[str, str]], instruction: str |
     ).ask()
 
 
-def choose_playlists(playlists: list[Playlist], preselected: list[str]) -> list[str] | None:
-    """Checkbox prompt; returns the chosen IDs, or ``None`` if cancelled."""
+def choose_playlists(playlists: list[Playlist], preselected: list[str], site: str = "") -> list[str] | None:
+    """Checkbox prompt; returns the chosen IDs, or ``None`` if cancelled.
+
+    *site* names the site the playlists are from (e.g. "YouTube Music").
+    """
     import questionary
 
     chosen = set(preselected)
@@ -111,7 +114,7 @@ def choose_playlists(playlists: list[Playlist], preselected: list[str]) -> list[
         for p in playlists
     ]
     return questionary.checkbox(
-        "Which playlists should be cached?",
+        f"Which {site} playlists should be cached?" if site else "Which playlists should be cached?",
         choices=choices,
         instruction="(space: toggle, a: toggle all, enter: confirm)",
     ).ask()

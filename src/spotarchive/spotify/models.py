@@ -87,6 +87,8 @@ class Track:
     duration_ms: int | None = None
     isrc: str = ""
     spotify_url: str = ""
+    # Set for songs from YouTube Music playlists: backends download exactly this.
+    youtube_url: str = ""
 
     @classmethod
     def from_api(cls, data: dict | None, added_at: dict | None = None, uri: str = "") -> Track | None:

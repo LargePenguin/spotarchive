@@ -91,6 +91,8 @@ class Song:
     duration_ms: int | None = None
     isrc: str = ""
     spotify_url: str = ""
+    # A YouTube Music song's own link: download that instead of searching.
+    youtube_url: str = ""
 
     @classmethod
     def from_row(cls, row: dict[str, str]) -> Song:
@@ -104,13 +106,14 @@ class Song:
             duration_ms=int(duration) if duration.isdigit() else None,
             isrc=(row.get("isrc") or "").strip(),
             spotify_url=(row.get("spotify_url") or "").strip(),
+            youtube_url=(row.get("youtube_url") or "").strip(),
         )
 
     @property
     def key(self) -> str:
-        """Identifies the song across fetches (the Spotify link when there is one)."""
-        if self.spotify_url:
-            return self.spotify_url
+        """Identifies the song across fetches (its Spotify or YouTube Music link when there is one)."""
+        if self.spotify_url or self.youtube_url:
+            return self.spotify_url or self.youtube_url
         return " | ".join([self.name, ARTIST_SEPARATOR.join(self.artists), self.album])
 
     @property

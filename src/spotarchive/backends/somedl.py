@@ -124,7 +124,8 @@ class SomeDLBackend(DownloadBackend):
         ]
 
     def command(self, song: Song, cookies: Path | None = None) -> list[str]:
-        query = song_query(song)
+        # A YouTube Music song is downloaded from its own link, without a search.
+        query = song.youtube_url or song_query(song)
         if query in _SUBCOMMANDS:
             raise DownloadFailed(f"can't search for {query!r} without an artist name")
         # --here: flat "{artist} - {song}" names in the working directory,

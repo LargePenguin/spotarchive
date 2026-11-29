@@ -120,12 +120,14 @@ def _libraries(data_dir: Path) -> list[Path]:
         p for p in data_dir.iterdir()
         if p.is_dir() and not p.name.startswith((".", "browser-profile"))
     ]
-    deeper = [
-        record.parent for folder in top for record in folder.rglob(RECORD_FILENAME)
-        if record.parent != folder
-        and not any(part.startswith(".") for part in record.parent.relative_to(folder).parts)
-    ]
-    return [data_dir, *sorted(top + deeper)]
+    # Playlist folders are a level deeper, in each site's folder (spotify_dir, yt_dir).
+    deeper = {
+        marker.parent for folder in top
+        for name in (RECORD_FILENAME, SETLIST_FILENAME) for marker in folder.rglob(name)
+        if marker.parent != folder
+        and not any(part.startswith(".") for part in marker.parent.relative_to(folder).parts)
+    }
+    return [data_dir, *sorted(top + list(deeper))]
 
 
 def _search_folder(search: Search, folder: Path, top_level: bool, nested: list[Path], songs: list[Song],

@@ -142,3 +142,39 @@ def test_import_dir_cant_be_or_hold_the_data_folder(tmp_path, import_dir):
 def test_empty_import_dir(tmp_path):
     with pytest.raises(ConfigError, match="import_dir must be a non-empty string"):
         config.load(write(tmp_path, 'import_dir = ""'))
+
+
+def test_site_dirs_default_to_folders_in_the_data_folder(tmp_path):
+    settings = config.load(write(tmp_path, ""))
+    data = Path("data")
+    assert settings.site_path("spotify", data) == data / "spotify"
+    assert settings.site_path("youtube", data) == data / "ytmusic"
+    assert config.load(EXAMPLE).site_dirs == Config().site_dirs
+
+
+def test_site_dirs(tmp_path):
+    outside = tmp_path / "elsewhere"
+    settings = config.load(write(tmp_path, f'spotify_dir = "music/sp"\nyt_dir = "{outside.as_posix()}"'))
+    data = Path("data")
+    assert settings.site_path("spotify", data) == data / "music" / "sp"
+    assert settings.site_path("youtube", data) == outside
+
+
+@pytest.mark.parametrize("text, message", [
+    ('spotify_dir = "."', "spotify_dir can't be data_dir"),
+    ('yt_dir = ".."', "yt_dir can't be data_dir"),
+    ('spotify_dir = "music"\nyt_dir = "music"', "must be separate folders"),
+    ('spotify_dir = "music"\nyt_dir = "music/yt"', "must be separate folders"),
+    ('spotify_dir = "music/sp"\nyt_dir = "music"', "must be separate folders"),
+    ('import_dir = "spotify"', "import_dir can't be spotify_dir"),
+    ('yt_dir = "links/yt"\nimport_dir = "links"', "import_dir can't be yt_dir"),
+    ('yt_dir = ""', "yt_dir must be a non-empty string"),
+])
+def test_bad_site_dirs(tmp_path, text, message):
+    with pytest.raises(ConfigError, match=message):
+        config.load(write(tmp_path, text))
+
+
+def test_import_dir_may_be_inside_a_site_folder(tmp_path):
+    settings = config.load(write(tmp_path, 'import_dir = "spotify/links"'))
+    assert settings.import_dir == Path("spotify/links")
