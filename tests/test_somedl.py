@@ -86,6 +86,12 @@ def test_command_searches_first_artist_and_title():
     assert backend().command(SONG) == ["somedl", "--here", "--skip-file-check", "--", "Fake Artist - Song A"]
 
 
+def test_command_downloads_a_youtube_music_song_from_its_link():
+    url = "https://music.youtube.com/watch?v=dummy-id"
+    song = Song("Song A", ("Fake Artist",), youtube_url=url)
+    assert backend().command(song) == ["somedl", "--here", "--skip-file-check", "--", url]
+
+
 def test_command_passes_format_and_extra_args():
     cmd = backend(audio_format="opus", extra_args=("--sleep", "5")).command(SONG)
     assert cmd == ["somedl", "--here", "--skip-file-check", "--format", "opus", "--sleep", "5",

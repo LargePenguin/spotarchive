@@ -72,7 +72,7 @@ Spotarchive keeps its data in a `data/` folder inside the folder you run it from
 spotarchive --login spotify
 ```
 
-A browser window opens at Spotify's login page. Sign in; once Spotify forwards you to the web player, Spotarchive closes the window by itself, captures the session and caches it in the data folder. Running plain `spotarchive` starts this step automatically if there is no working login. Never share or commit the session file. Details: [Authentication](authentication.md).
+A browser window opens at Spotify's login page. Sign in; once Spotify forwards you to the web player, Spotarchive closes the window by itself, captures the session and caches it in the data folder. Running plain `spotarchive` starts this step automatically if there is no working login: logged in to no site at all, it asks whether to log in to Spotify, YouTube or all sites. Never share or commit the session file. Details: [Authentication](authentication.md).
 
 Optionally, log in to YouTube as well, so age-restricted songs can be downloaded:
 
@@ -80,7 +80,7 @@ Optionally, log in to YouTube as well, so age-restricted songs can be downloaded
 spotarchive --login youtube
 ```
 
-Sign in to Google in the window that opens, and close the window yourself once YouTube shows you logged in. Plain `spotarchive` offers this after the Spotify login (yes, not now, or don't ask again). If the window doesn't work for you, `spotarchive --login youtube --cookies cookies.txt` imports a login exported from your own browser. Details: [Logging in to YouTube](authentication.md#logging-in-to-youtube-optional).
+Sign in to Google in the window that opens, and close the window yourself once YouTube shows you logged in. `spotarchive --login all` does both logins in one window, a tab each; close it once you've finished both ([details](authentication.md#logging-in-to-all-sites-at-once)). Plain `spotarchive` offers this after the Spotify login (yes, not now, or don't ask again). If the window doesn't work for you, `spotarchive --login youtube --cookies cookies.txt` imports a login exported from your own browser. Details: [Logging in to YouTube](authentication.md#logging-in-to-youtube-optional).
 
 
 > [!NOTE]

@@ -13,7 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from spotarchive.session import DEFAULT_DATA_DIR
-from spotarchive.setlist import IMPORTS_FOLDER, folder_in_data_dir
+from spotarchive.setlist import IMPORTS_FOLDER, contains, folder_in_data_dir
+from spotarchive.sites import SITES, SPOTIFY, YOUTUBE
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -24,7 +25,12 @@ CONFIG_FILENAME = "spotarchive.toml"
 # Where the metadata cleanup takes the tags from.
 METADATA_SOURCES = ("backend", "setlist")
 
-_TOP_LEVEL = {"data_dir", "import_dir", "login", "download", "metadata", "backends"}
+# Where each site's playlist folders go, in the data folder.
+DEFAULT_SITE_DIRS = {SPOTIFY: Path("spotify"), YOUTUBE: Path("ytmusic")}
+# The setting that holds each site's folder.
+SITE_DIR_KEYS = {SPOTIFY: "spotify_dir", YOUTUBE: "yt_dir"}
+
+_TOP_LEVEL = {"data_dir", "import_dir", *SITE_DIR_KEYS.values(), "login", "download", "metadata", "backends"}
 
 
 class ConfigError(Exception):
@@ -39,6 +45,8 @@ class Config:
     data_dir: Path = DEFAULT_DATA_DIR
     # Where imported links go; a relative path is relative to data_dir.
     import_dir: Path = Path(IMPORTS_FOLDER)
+    # Where each site's playlist folders go; a relative path is relative to data_dir.
+    site_dirs: dict[str, Path] = field(default_factory=lambda: dict(DEFAULT_SITE_DIRS))
     # Browser for the login window; "" = first of Chrome, Edge, bundled Chromium.
     login_browser: str = ""
     backend: str = "somedl"
@@ -57,6 +65,10 @@ class Config:
         """The folder imported links go to, for the data folder *data_dir*."""
         # Joining an absolute path replaces data_dir.
         return data_dir / self.import_dir
+
+    def site_path(self, site: str, data_dir: Path) -> Path:
+        """The folder *site*'s playlist folders go to, for the data folder *data_dir*."""
+        return data_dir / self.site_dirs[site]
 
     def options_for(self, backend: str) -> dict:
         # An empty string means "use the backend's default".
@@ -112,8 +124,25 @@ def parse(raw: dict, path: Path) -> Config:
         config.data_dir = Path(text(raw["data_dir"], "data_dir")).expanduser()
     if "import_dir" in raw:
         config.import_dir = Path(text(raw["import_dir"], "import_dir")).expanduser()
-    if folder_in_data_dir(config.data_dir, config.imports_path(config.data_dir)) == "":
+    for site, key in SITE_DIR_KEYS.items():
+        if key in raw:
+            config.site_dirs[site] = Path(text(raw[key], key)).expanduser()
+    data_dir = config.data_dir
+    imports = config.imports_path(data_dir)
+    if folder_in_data_dir(data_dir, imports) == "":
         raise fail("import_dir can't be data_dir or a folder that contains it")
+    for i, site in enumerate(SITES):
+        key, folder = SITE_DIR_KEYS[site], config.site_path(site, data_dir)
+        # session.json, the logs and the login profiles stay in the data folder.
+        if folder_in_data_dir(data_dir, folder) == "":
+            raise fail(f"{key} can't be data_dir or a folder that contains it")
+        for other in SITES[:i]:
+            other_folder = config.site_path(other, data_dir)
+            if contains(folder, other_folder) or contains(other_folder, folder):
+                raise fail(f"{key} and {SITE_DIR_KEYS[other]} must be separate folders, neither inside the other")
+        # An import folder inside a site's folder is kept free of playlists; one around it can't be.
+        if contains(imports, folder):
+            raise fail(f"import_dir can't be {key} or a folder that contains it")
     login = table(raw.get("login", {}), "login", {"browser"})
     if "browser" in login:
         if not isinstance(login["browser"], str):

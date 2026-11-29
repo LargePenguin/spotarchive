@@ -37,6 +37,25 @@ def test_roundtrip(tmp_path):
     assert loaded.spotify == store.spotify
     assert loaded.playlists == store.playlists
     assert loaded.selected_ids() == ["p1"]
+    assert loaded.youtube_playlists == {}
+
+
+def test_youtube_playlists_are_kept_apart(tmp_path):
+    store = SessionStore.load(tmp_path)
+    store.playlists = {"p1": PlaylistState("Road Trip", True, "Road Trip")}
+    store.youtube_playlists = {"PL1": PlaylistState("Road Trip", True, "Road Trip"), "LM": PlaylistState("Liked")}
+    store.save()
+
+    loaded = SessionStore.load(tmp_path)
+    assert loaded.youtube_playlists == store.youtube_playlists
+    assert loaded.selected_ids("youtube") == ["PL1"]
+    assert loaded.selected_ids("spotify") == loaded.selected_ids() == ["p1"]
+    assert loaded.playlists_of("youtube") is loaded.youtube_playlists
+
+
+def test_session_file_without_youtube_playlists_still_loads(tmp_path):
+    (tmp_path / "session.json").write_text('{"version": 1, "playlists": {}}', encoding="utf-8")
+    assert SessionStore.load(tmp_path).youtube_playlists == {}
 
 
 def youtube_session():

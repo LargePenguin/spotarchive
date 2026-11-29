@@ -12,7 +12,9 @@ from pathlib import Path
 from spotarchive.spotify.models import Track
 
 SETLIST_FILENAME = "setlist.csv"
-COLUMNS = ["name", "artist", "album", "release_date", "date_added", "duration_ms", "isrc", "spotify_url"]
+COLUMNS = [
+    "name", "artist", "album", "release_date", "date_added", "duration_ms", "isrc", "spotify_url", "youtube_url",
+]
 # Artist names can contain commas ("Tyler, The Creator"), so join with ";".
 ARTIST_SEPARATOR = "; "
 MAX_FOLDER_NAME = 100
@@ -51,6 +53,14 @@ def folder_in_data_dir(data_dir: Path, path: Path) -> str | None:
         if found is None and target.is_relative_to(base):
             found = target.relative_to(base).parts[0]
     return found
+
+
+def contains(outer: Path, inner: Path) -> bool:
+    """Whether *inner* is *outer* or a folder in it (symlinks count both ways, as above)."""
+    return any(
+        Path(normalize(inner)).is_relative_to(Path(normalize(outer)))
+        for normalize in (os.path.abspath, os.path.realpath)
+    )
 
 
 def assign_folders(

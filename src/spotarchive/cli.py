@@ -11,7 +11,7 @@ from pathlib import Path
 
 import requests
 
-from spotarchive import __version__, config, override, ui, update
+from spotarchive import __version__, config, login, override, ui, update
 from spotarchive.backends import (
     IMPORT_BACKEND,
     BackendUnavailable,
@@ -40,7 +40,8 @@ from spotarchive.importer import (
     prepare_import,
 )
 from spotarchive.meta import PlaylistMeta, fix_playlist_metadata
-from spotarchive.session import SessionError, SessionStore
+from spotarchive.session import SessionError, SessionStore, SpotifySession, YouTubeSession
+from spotarchive.sites import ALL, SITE_ARGUMENTS, SITES, SPOTIFY, YOUTUBE, label, parse_site
 from spotarchive.spotify.auth import (
     AuthError,
     LoginRequired,
@@ -50,14 +51,19 @@ from spotarchive.spotify.auth import (
 from spotarchive.spotify.client import QueryOutdated, RateLimited, SpotifyApiError, SpotifyClient
 from spotarchive.tags import TAGGABLE_EXTENSIONS
 from spotarchive.youtube import auth as youtube_auth
+from spotarchive.youtube.client import YouTubeApiError, YouTubeMusicClient
 
-# Profiles of the login browser windows, next to session.json.
+# Profiles of the login browser windows, next to session.json. Logging in to
+# all sites at once uses YouTube's: like YouTube's own, that window has no
+# DevTools port.
 BROWSER_PROFILE_DIRNAME = "browser-profile"
 YOUTUBE_PROFILE_DIRNAME = "browser-profile-youtube"
-LOGIN_SITES = ("spotify", "youtube")
+LOGIN_SITES = ("spotify", "youtube", ALL)
 YOUTUBE_LOGIN_HINT = "You can log in to YouTube any time with `spotarchive -l youtube`."
-# The tests replace this.
+LOGIN_COMMANDS = "`spotarchive -l spotify`, `spotarchive -l youtube` or `spotarchive -l all`"
+# The tests replace these.
 youtube_login = youtube_auth.interactive_login
+login_all = login.interactive_login_all
 
 
 class CliError(Exception):
@@ -68,18 +74,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="spotarchive",
         description=(
-            "Cache metadata about your Spotify playlists into per-playlist "
+            "Cache metadata about your Spotify and YouTube Music playlists into per-playlist "
             "setlist.csv files, then source the songs legally through a download "
             "backend. No audio is ever taken from Spotify."
         ),
         epilog=(
-            "With no options: check for updates, log in if needed (offering the optional YouTube "
-            "login), fetch, download, then fix the metadata."
+            "With no options: check for updates, log in if needed (asking to which sites when "
+            "logged in to none, else offering the YouTube login), "
+            "ask which site to use when logged in to both, fetch, download, then fix the metadata. "
+            "-f, -d and -m take a SITE (spotify, youtube or all) instead of asking."
         ),
     )
     parser.add_argument(
         "-l", "--login", nargs="?", const=True, metavar="SITE",
-        help="log in to SITE (spotify or youtube) in a browser window; asks which without SITE",
+        help="log in to SITE (spotify, youtube or all: both, in two tabs of one browser window) "
+             "in a browser window; asks which without SITE",
     )
     parser.add_argument(
         "--cookies", type=Path, metavar="FILE",
@@ -97,8 +106,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     # Not -d's value: argparse would then read -dm as -d with the value "m".
     parser.add_argument(
-        "link", nargs="?", metavar="LINK",
-        help="with --download: a YouTube (or other site yt-dlp supports) video or playlist to import",
+        "link", nargs="?", metavar="SITE|LINK",
+        help="with --fetch, --download or --meta: the site to use (spotify, youtube or all) instead of "
+             "asking; with --download: a YouTube (or other site yt-dlp supports) video or playlist to import",
     )
     parser.add_argument(
         "-m", "--meta", action="store_true",
@@ -146,6 +156,79 @@ def make_client(store: SessionStore) -> SpotifyClient:
     )
 
 
+def make_youtube_client(store: SessionStore) -> YouTubeMusicClient:
+    if not youtube_auth.is_logged_in(store.youtube):
+        raise CliError(_youtube_login_needed(store))
+    return YouTubeMusicClient(store.youtube)
+
+
+def _youtube_login_needed(store: SessionStore) -> str:
+    state = "The saved YouTube login has expired" if store.youtube is not None else "Not logged in to YouTube"
+    return f"{state}, which YouTube Music playlists need; run `spotarchive -l youtube` to log in."
+
+
+def make_site_client(store: SessionStore, site: str):
+    return make_youtube_client(store) if site == YOUTUBE else make_client(store)
+
+
+def logged_in_sites(store: SessionStore) -> list[str]:
+    """The sites with a saved login (an unexpired one, for YouTube)."""
+    logged_in = {SPOTIFY: store.spotify is not None, YOUTUBE: youtube_auth.is_logged_in(store.youtube)}
+    return [site for site in SITES if logged_in[site]]
+
+
+def choose_sites(store: SessionStore, requested: str | None, need_login: bool) -> list[str]:
+    """The sites to fetch, download or tag: *requested* (a site or ``"all"``), else asked.
+
+    Only the sites the user is logged in to count, and the question is only
+    asked when that's more than one. With *need_login* (fetching) a site
+    without a login is an error; downloading and tagging don't need one, so
+    without any login they use every site.
+    """
+    logged_in = logged_in_sites(store)
+    if requested in SITES:
+        if need_login and requested not in logged_in:
+            if requested == YOUTUBE:
+                raise CliError(_youtube_login_needed(store))
+            raise LoginRequired("Not logged in to Spotify.")
+        return [requested]
+    if requested == ALL and not need_login:
+        return list(SITES)
+    available = logged_in if logged_in or need_login else list(SITES)
+    if not available:
+        raise CliError(f"Not logged in to any site; log in first with {LOGIN_COMMANDS}.")
+    if requested == ALL or len(available) == 1:
+        return available
+    if not ui.can_prompt():
+        ui.info(f"Using {' and '.join(map(label, available))}; give a site (e.g. `-f spotify`) to use only one.")
+        return available
+    choices = [(label(YOUTUBE), YOUTUBE), (label(SPOTIFY), SPOTIFY), ("All sites", ALL)]
+    answer = ui.choose_one("Which site do you want to fetch and update from?", choices)
+    if answer is None:
+        raise KeyboardInterrupt
+    return available if answer == ALL else [answer]
+
+
+def _site_folders(store: SessionStore, data_dir: Path, settings: Config, sites) -> list[tuple[str, Path]]:
+    """The selected, fetched playlists of *sites* as (name, folder).
+
+    The names say the site when there are playlists of several.
+    """
+    found = [
+        (site, name, folder)
+        for site in sites
+        for name, folder in selected_folders(store, settings.site_path(site, data_dir), site)
+    ]
+    several = len({site for site, _, _ in found}) > 1
+    return [(f"{name} ({label(site)})" if several else name, folder) for site, name, folder in found]
+
+
+def _nothing_fetched(sites) -> CliError:
+    which = "" if len(sites) > 1 else f"{label(sites[0])} "
+    arg = "" if len(sites) > 1 else f" {sites[0]}"
+    return CliError(f"No {which}playlists have been fetched yet; run `spotarchive --fetch{arg}` first.")
+
+
 def rate_limit_message(exc: RateLimited) -> str:
     wait = ""
     if exc.retry_after_s:
@@ -163,7 +246,7 @@ def _duration(seconds: float) -> str:
 
 
 def run_login(store: SessionStore, site: str | bool, browser: str = "", cookies: Path | None = None) -> None:
-    """``--login [SITE]``: log in to *site*, or ask which (``True``).
+    """``--login [SITE]``: log in to *site* (``"all"``: every site), or ask which (``True``).
 
     With *cookies* (``--cookies``) the YouTube login comes from that file.
     """
@@ -171,19 +254,22 @@ def run_login(store: SessionStore, site: str | bool, browser: str = "", cookies:
         import_youtube_cookies(store, cookies)
         return
     if site is True:
-        site = choose_login_site()
-    if site == "youtube":
+        site = choose_login_site("Which site do you want to log in to?")
+    if site == ALL:
+        run_all_logins(store, browser)
+    elif site == YOUTUBE:
         run_youtube_login(store, browser)
     else:
         run_spotify_login(store, browser)
 
 
-def choose_login_site() -> str:
+def choose_login_site(question: str) -> str:
+    """``spotify``, ``youtube`` or ``all``, asked; without a terminal an error saying how to choose."""
     if not ui.can_prompt():
-        raise CliError("Say which site to log in to: `spotarchive -l spotify` or `spotarchive -l youtube`.")
+        raise CliError(f"Say which site to log in to: {LOGIN_COMMANDS}.")
     site = ui.choose_one(
-        "Which site do you want to log in to?",
-        [("Spotify", "spotify"), ("YouTube", "youtube")],
+        question,
+        [("Spotify", SPOTIFY), ("YouTube", YOUTUBE), ("All sites (one browser window, a tab each)", ALL)],
     )
     if site is None:
         raise KeyboardInterrupt
@@ -197,12 +283,52 @@ def run_spotify_login(store: SessionStore, browser: str = "") -> None:
         )
         # Keep the login even if the next request fails (e.g. rate limiting).
         store.save()
-        status.update("Loading your Spotify profile...")
+    _load_spotify_profile(store)
+
+
+def _load_spotify_profile(store: SessionStore) -> None:
+    """Fill in the user of the Spotify login just saved."""
+    with ui.working("Loading your Spotify profile..."):
         user = make_client(store).current_user()
     store.spotify.user_id = user.get("id")
     store.spotify.display_name = user.get("display_name") or user.get("id")
     store.save()
     ui.ok(f"Logged in to Spotify as {store.spotify.display_name}.")
+
+
+def run_all_logins(store: SessionStore, browser: str = "") -> None:
+    """Log in to Spotify and YouTube in one browser window.
+
+    Each login that worked is saved even when the other didn't, which only
+    gets a warning; it's an error when neither worked.
+    """
+    with ui.working("Opening a browser for the Spotify and YouTube logins...") as status:
+        results = login_all(
+            store.path.parent / YOUTUBE_PROFILE_DIRNAME, on_status=status.update, browser=browser or None
+        )
+    spotify, youtube = results[SPOTIFY], results[YOUTUBE]
+    if isinstance(spotify, AuthError) and isinstance(youtube, AuthError):
+        raise AuthError(f"Neither login worked. Spotify: {spotify} YouTube: {youtube}")
+    if isinstance(youtube, YouTubeSession):
+        store.youtube = youtube
+        store.offer_youtube_login = True
+    if isinstance(spotify, SpotifySession):
+        store.spotify = spotify
+    # Before loading the Spotify profile, which may fail (e.g. rate limiting).
+    store.save()
+    if isinstance(youtube, AuthError):
+        ui.warn(f"The YouTube login didn't work ({youtube}); try again with `spotarchive -l youtube`.")
+    else:
+        ui.ok(_YOUTUBE_LOGGED_IN)
+    if isinstance(spotify, AuthError):
+        ui.warn(f"The Spotify login didn't work ({spotify}); try again with `spotarchive -l spotify`.")
+    else:
+        _load_spotify_profile(store)
+
+
+_YOUTUBE_LOGGED_IN = (
+    "Logged in to YouTube; your YouTube Music playlists and age-restricted songs can be downloaded now."
+)
 
 
 def run_youtube_login(store: SessionStore, browser: str = "") -> None:
@@ -213,7 +339,7 @@ def run_youtube_login(store: SessionStore, browser: str = "") -> None:
     # Someone who logged in wants to hear about it when the login expires.
     store.offer_youtube_login = True
     store.save()
-    ui.ok("Logged in to YouTube; age-restricted songs can be downloaded now.")
+    ui.ok(_YOUTUBE_LOGGED_IN)
 
 
 def import_youtube_cookies(store: SessionStore, path: Path) -> None:
@@ -234,7 +360,8 @@ def offer_youtube_login(store: SessionStore, browser: str = "") -> None:
     if store.youtube is not None:
         ui.warn("The saved YouTube login has expired.")
     answer = ui.choose_one(
-        "Log in to YouTube too? Some age-restricted songs only download with a login.",
+        "Log in to YouTube too? It's needed for your YouTube Music playlists, and some age-restricted "
+        "songs only download with a login.",
         [("Yes, log in now", "yes"), ("No, not now", "no"), ("No, and don't ask again", "never")],
         instruction="(arrow keys: move, enter: confirm; `spotarchive -l youtube` logs in any time)",
     )
@@ -252,11 +379,23 @@ def offer_youtube_login(store: SessionStore, browser: str = "") -> None:
         ui.warn(f"The YouTube login didn't work ({exc}); continuing without it. {YOUTUBE_LOGIN_HINT}")
 
 
-def ensure_login(store: SessionStore, browser: str = "") -> None:
-    """Run the login helper unless the saved login still works."""
+def ensure_login(store: SessionStore, browser: str = "") -> bool:
+    """Run the login helper unless the saved login still works.
+
+    Someone logged in to YouTube only isn't made to log in to Spotify:
+    their YouTube Music playlists work without it. Someone logged in to
+    neither is asked which site(s) to log in to; then True is returned (the
+    YouTube login needn't be offered again).
+    """
     if store.spotify is None:
-        run_spotify_login(store, browser)
-        return
+        if youtube_auth.is_logged_in(store.youtube):
+            ui.info("Not logged in to Spotify, so only YouTube Music is used; `spotarchive -l spotify` logs in.")
+            return False
+        if store.youtube is not None:
+            ui.warn("The saved YouTube login has expired.")
+        site = choose_login_site("You're not logged in to any site yet. Which do you want to log in to?")
+        run_login(store, site, browser)
+        return True
     try:
         with ui.working("Checking the saved Spotify login..."):
             make_client(store).current_user()
@@ -266,30 +405,67 @@ def ensure_login(store: SessionStore, browser: str = "") -> None:
     except (AuthError, SpotifyApiError) as exc:
         ui.warn(f"The saved Spotify login doesn't work ({exc}).")
         run_spotify_login(store, browser)
+    return False
 
 
-def run_fetch(store: SessionStore, data_dir: Path, settings: Config, noselect: bool) -> None:
-    client = make_client(store)
-    with ui.working("Loading your playlists..."):
+def run_fetch(store: SessionStore, data_dir: Path, settings: Config, noselect: bool,
+              sites: list[str] | tuple[str, ...] = (SPOTIFY,)) -> None:
+    """Choose playlists and write their setlists, for each of *sites* in turn.
+
+    With several sites, one that fails is reported and the others go on.
+    """
+    failed, total, broken = 0, 0, []
+    for site in sites:
+        try:
+            site_failed, site_total = _fetch_site(store, data_dir, settings, noselect, site, len(sites) > 1)
+        except (AuthError, SpotifyApiError, YouTubeApiError, CliError, requests.RequestException) as exc:
+            if len(sites) == 1:
+                raise
+            ui.error(f"{label(site)}: {describe_error(exc)}")
+            broken.append(label(site))
+            continue
+        failed += site_failed
+        total += site_total
+    problems = []
+    if broken:
+        problems.append(f"{' and '.join(broken)} couldn't be fetched.")
+    if failed:
+        problems.append(f"{failed} of {total} playlists couldn't be fetched.")
+    if problems:
+        raise CliError(" ".join(problems))
+
+
+def _fetch_site(store: SessionStore, data_dir: Path, settings: Config, noselect: bool, site: str,
+                several: bool) -> tuple[int, int]:
+    """Fetch one site's playlists; returns (failed, fetched or failed) playlist counts."""
+    name = label(site)
+    client = make_site_client(store, site)
+    with ui.working(f"Loading your {name} playlists..." if several else "Loading your playlists..."):
         playlists = client.playlists()
 
     if noselect:
-        selected_ids = store.selected_ids()
+        selected_ids = store.selected_ids(site)
         if not selected_ids:
-            raise CliError("No previous playlist selection; run `spotarchive --fetch` without --noselect first.")
+            message = (f"No previous playlist selection for {name}; run `spotarchive --fetch {site}` "
+                       "without --noselect first.")
+            if several:
+                ui.warn(f"{message} Skipping it.")
+                return 0, 0
+            raise CliError(message)
     else:
-        selected_ids = ui.choose_playlists(playlists, preselected=store.selected_ids())
+        selected_ids = ui.choose_playlists(playlists, preselected=store.selected_ids(site), site=name)
         if selected_ids is None:
             raise KeyboardInterrupt
 
-    for name in update_selection(store, playlists, selected_ids):
-        ui.warn(f"Playlist {name!r} is no longer in your library; skipping it.")
+    for gone in update_selection(store, playlists, selected_ids, site):
+        ui.warn(f"Playlist {gone!r} is no longer in your {name} library; skipping it.")
     store.save()
 
-    chosen = [p for p in playlists if store.playlists[p.id].selected]
+    states = store.playlists_of(site)
+    chosen = [p for p in playlists if states[p.id].selected]
     if not chosen:
-        ui.warn("No playlists selected; nothing to fetch.")
-        return
+        ui.warn(f"No {name} playlists selected; nothing to fetch." if several else "No playlists selected; nothing to fetch.")
+        return 0, 0
 
     with ui.progress() as bar:
         def progress_for(playlist):
@@ -300,7 +476,8 @@ def run_fetch(store: SessionStore, data_dir: Path, settings: Config, noselect: b
             return update
 
         results = fetch_setlists(
-            client, store, data_dir, chosen, progress_for, import_root=settings.imports_path(data_dir)
+            client, store, settings.site_path(site, data_dir), chosen, progress_for,
+            import_root=settings.imports_path(data_dir), site=site,
         )
 
     failed = 0
@@ -310,8 +487,7 @@ def run_fetch(store: SessionStore, data_dir: Path, settings: Config, noselect: b
             ui.error(f"{result.playlist.name}: {result.error}")
         else:
             ui.ok(f"{result.playlist.name}: {result.track_count} songs -> {result.folder}")
-    if failed:
-        raise CliError(f"{failed} of {len(results)} playlists couldn't be fetched.")
+    return failed, len(results)
 
 
 def _build_backend(settings: Config, name: str) -> DownloadBackend:
@@ -399,7 +575,9 @@ def _show_log(log: DownloadLog) -> None:
 def run_import(store: SessionStore, data_dir: Path, settings: Config, link: str, threads: int | None = None) -> None:
     """``--download LINK``: download what the link points to. Never talks to Spotify."""
     link = check_link(link)
-    root = check_imports_root(store, data_dir, settings.imports_path(data_dir))
+    root = check_imports_root(
+        store, {site: settings.site_path(site, data_dir) for site in SITES}, settings.imports_path(data_dir)
+    )
     backend = make_importer(settings)
     backend.check()
     log = DownloadLog.for_run(data_dir)
@@ -488,11 +666,12 @@ def run_overwrite(store: SessionStore, data_dir: Path, settings: Config, song: s
         raise CliError(f"{failed} of {len(found.copies)} copies couldn't be replaced.")
 
 
-def run_download(store: SessionStore, data_dir: Path, settings: Config, threads: int | None = None) -> None:
-    """Download what's missing; *threads* (from --threads) overrides the configured number."""
-    folders = selected_folders(store, data_dir)
+def run_download(store: SessionStore, data_dir: Path, settings: Config, threads: int | None = None,
+                 sites: list[str] | tuple[str, ...] = (SPOTIFY,)) -> None:
+    """Download what's missing in the playlists of *sites*; *threads* (from --threads) overrides the configured number."""
+    folders = _site_folders(store, data_dir, settings, sites)
     if not folders:
-        raise CliError("No playlists have been fetched yet; run `spotarchive --fetch` first.")
+        raise _nothing_fetched(sites)
     backend = make_backend(settings)
     backend.check()
     log = DownloadLog.for_run(data_dir)
@@ -608,10 +787,11 @@ class _BoardListener(DownloadListener):
         self.board.finish(job, self._label(job), job.ok, len(job.files or []), len(job.errors), len(job.warnings))
 
 
-def run_meta(store: SessionStore, data_dir: Path, settings: Config) -> None:
-    folders = selected_folders(store, data_dir)
+def run_meta(store: SessionStore, data_dir: Path, settings: Config,
+             sites: list[str] | tuple[str, ...] = (SPOTIFY,)) -> None:
+    folders = _site_folders(store, data_dir, settings, sites)
     if not folders:
-        raise CliError("No playlists have been fetched yet; run `spotarchive --fetch` first.")
+        raise _nothing_fetched(sites)
     backends: list[DownloadBackend] = []
     if settings.metadata_source == "backend":
         backend = make_backend(settings)
@@ -751,7 +931,7 @@ def main(argv: list[str] | None = None, data_dir: Path | None = None) -> int:
     if isinstance(args.login, str):
         args.login = args.login.lower()
         if args.login not in LOGIN_SITES:
-            parser.error(f"unknown login site {args.login!r}: use `-l spotify` or `-l youtube`")
+            parser.error(f"unknown login site {args.login!r}: use `-l spotify`, `-l youtube` or `-l all`")
     if args.cookies is not None:
         if args.login is True:
             args.login = "youtube"
@@ -768,8 +948,16 @@ def main(argv: list[str] | None = None, data_dir: Path | None = None) -> int:
         problem = override.check_arguments(*args.overwrite)
         if problem:
             parser.error(problem)
+    site = parse_site(args.link)
+    if site is not None:
+        if not (args.fetch or args.download or args.meta) or args.overwrite or args.update:
+            parser.error(f"a SITE ({', '.join(SITE_ARGUMENTS)}) only works with --fetch, --download or --meta "
+                         "(e.g. -f youtube)")
+        args.link = None
     if args.link is not None:
         if not args.download:
+            if args.fetch or args.meta:
+                parser.error(f"unknown site {args.link!r}: use {', '.join(SITE_ARGUMENTS)}")
             parser.error("a LINK only works with --download (spotarchive -d LINK)")
         if args.login or args.fetch or args.meta:
             parser.error(
@@ -796,20 +984,25 @@ def main(argv: list[str] | None = None, data_dir: Path | None = None) -> int:
             return 0
         if args.login:
             run_login(store, args.login, settings.login_browser, args.cookies)
+        sites: list[str] = []
         if plain:
-            ensure_login(store, settings.login_browser)
-            offer_youtube_login(store, settings.login_browser)
-            run_fetch(store, data_dir, settings, noselect=False)
+            if not ensure_login(store, settings.login_browser):
+                offer_youtube_login(store, settings.login_browser)
+            # After the login: which sites there are to choose from depends on it.
+            sites = choose_sites(store, None, need_login=True)
+            run_fetch(store, data_dir, settings, noselect=False, sites=sites)
             # With nothing selected, fetching has already said so.
-            if not selected_folders(store, data_dir):
+            if not _site_folders(store, data_dir, settings, sites):
                 return 0
             args.download = args.meta = True
-        elif args.fetch:
-            run_fetch(store, data_dir, settings, args.noselect)
+        elif args.fetch or args.download or args.meta:
+            sites = choose_sites(store, site, need_login=args.fetch)
+            if args.fetch:
+                run_fetch(store, data_dir, settings, args.noselect, sites)
         download_error = None
         if args.download:
             try:
-                run_download(store, data_dir, settings, args.threads)
+                run_download(store, data_dir, settings, args.threads, sites)
             except CliError as exc:
                 if not args.meta:
                     raise
@@ -817,7 +1010,7 @@ def main(argv: list[str] | None = None, data_dir: Path | None = None) -> int:
                 download_error = exc
         if args.meta:
             try:
-                run_meta(store, data_dir, settings)
+                run_meta(store, data_dir, settings, sites)
             except CliError as exc:
                 if download_error:
                     raise CliError(f"{download_error} {exc}") from exc
@@ -827,17 +1020,20 @@ def main(argv: list[str] | None = None, data_dir: Path | None = None) -> int:
     except KeyboardInterrupt:
         ui.warn("Cancelled.")
         return 130
-    except LoginRequired as exc:
-        ui.error(f"{exc} Run `spotarchive --login spotify` to log in.")
-        return 1
-    except RateLimited as exc:
-        ui.error(rate_limit_message(exc))
-        return 1
     except (AuthError, BackendUnavailable, ConfigError, ImportRefused, SessionError, SpotifyApiError,
-            CliError) as exc:
-        ui.error(str(exc))
-        return 1
-    except requests.RequestException as exc:
-        ui.error(f"Couldn't reach Spotify: {exc}")
+            YouTubeApiError, CliError, requests.RequestException) as exc:
+        ui.error(describe_error(exc))
         return 1
     return 0
+
+
+def describe_error(exc: Exception) -> str:
+    """The message shown for an error that ends the run (or a site's part of it)."""
+    if isinstance(exc, LoginRequired):
+        return f"{exc} Run `spotarchive --login spotify` to log in."
+    if isinstance(exc, RateLimited):
+        return rate_limit_message(exc)
+    if isinstance(exc, requests.RequestException):
+        # YouTube Music's client reports its own as YouTubeApiError.
+        return f"Couldn't reach Spotify: {exc}"
+    return str(exc)

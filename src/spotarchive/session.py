@@ -93,7 +93,10 @@ class SessionStore:
     youtube: YouTubeSession | None = None
     # False once the user said "don't ask again" to the YouTube login offer.
     offer_youtube_login: bool = True
+    # Spotify playlists by ID; folders are in the configured spotify_dir.
     playlists: dict[str, PlaylistState] = field(default_factory=dict)
+    # YouTube Music playlists by ID; folders are in the configured yt_dir.
+    youtube_playlists: dict[str, PlaylistState] = field(default_factory=dict)
 
     @classmethod
     def load(cls, data_dir: Path) -> SessionStore:
@@ -113,6 +116,10 @@ class SessionStore:
                     pid: PlaylistState(**state)
                     for pid, state in raw.get("playlists", {}).items()
                 },
+                youtube_playlists={
+                    pid: PlaylistState(**state)
+                    for pid, state in (raw.get("youtube_playlists") or {}).items()
+                },
             )
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             raise SessionError(
@@ -120,8 +127,18 @@ class SessionStore:
                 "Delete it and log in again."
             ) from exc
 
-    def selected_ids(self) -> list[str]:
-        return [pid for pid, state in self.playlists.items() if state.selected]
+    def playlists_of(self, site: str) -> dict[str, PlaylistState]:
+        """The playlist states of *site* (``"spotify"`` or ``"youtube"``)."""
+        return self.youtube_playlists if site == "youtube" else self.playlists
+
+    def set_playlists(self, site: str, playlists: dict[str, PlaylistState]) -> None:
+        if site == "youtube":
+            self.youtube_playlists = playlists
+        else:
+            self.playlists = playlists
+
+    def selected_ids(self, site: str = "spotify") -> list[str]:
+        return [pid for pid, state in self.playlists_of(site).items() if state.selected]
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,6 +148,7 @@ class SessionStore:
             "youtube": asdict(self.youtube) if self.youtube else None,
             "offer_youtube_login": self.offer_youtube_login,
             "playlists": {pid: asdict(s) for pid, s in self.playlists.items()},
+            "youtube_playlists": {pid: asdict(s) for pid, s in self.youtube_playlists.items()},
         }
         _write_private(self.path, json.dumps(data, indent=2, ensure_ascii=False))
 

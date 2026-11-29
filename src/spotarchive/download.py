@@ -99,11 +99,14 @@ class DownloadListener:
         """The song is done and recorded (``job.ok``) or failed; called from the calling thread."""
 
 
-def selected_folders(store: SessionStore, data_dir: Path) -> list[tuple[str, Path]]:
-    """The selected playlists that have been fetched, as (name, folder)."""
+def selected_folders(store: SessionStore, root: Path, site: str = "spotify") -> list[tuple[str, Path]]:
+    """The selected playlists of *site* that have been fetched, as (name, folder).
+
+    *root* is the folder that holds the site's playlist folders.
+    """
     return [
-        (state.name, data_dir / state.folder)
-        for state in store.playlists.values()
+        (state.name, root / state.folder)
+        for state in store.playlists_of(site).values()
         if state.selected and state.folder
     ]
 
