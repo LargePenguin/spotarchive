@@ -1,11 +1,12 @@
 # Downloading
 
-Downloading turns the `setlist.csv` of every selected playlist into audio files in that playlist's folder. Spotarchive never takes audio from Spotify: the songs are sourced by a [download backend](backends.md), [SomeDL](https://github.com/ChemistryGull/SomeDL) by default, which finds them on YouTube Music. Songs SomeDL can't download are tried again with the [fallback backend](backends.md#fallback-backend), [yt-dlp](https://github.com/yt-dlp/yt-dlp) by default, which searches all of YouTube.
+Downloading turns the `setlist.csv` of every selected playlist into audio files in that playlist's folder. Spotarchive never takes audio from Spotify: the songs are sourced by a [download backend](backends.md), [SomeDL](https://github.com/ChemistryGull/SomeDL) by default, which searches YouTube Music for Spotify songs. Songs SomeDL can't download are tried again with the [fallback backend](backends.md#fallback-backend), [yt-dlp](https://github.com/yt-dlp/yt-dlp) by default, which searches all of YouTube. [YouTube Music songs](#youtube-music-songs) aren't searched for: both download the song's own link.
 
 ```bash
 spotarchive --download     # download what's missing from the fetched setlists
 spotarchive -fd            # fetch (choosing playlists), then download
 spotarchive -fnd           # fetch the previous selection, then download
+spotarchive -d youtube     # YouTube Music playlists only (or: spotify, all)
 spotarchive -d -t 4        # download 4 songs at once
 spotarchive -d -t 1        # one song at a time, showing SomeDL's own output
 spotarchive -d "https://..."   # import a link instead (see below)
@@ -13,13 +14,13 @@ spotarchive -d "https://..."   # import a link instead (see below)
 
 The rest of this page is about downloading the setlists; [importing a link](#importing-a-link) works on its own.
 
-You need to have [fetched](fetching.md) the playlists first, and the backend has to be installed (see [SomeDL](backends.md#somedl)). Downloading itself doesn't talk to Spotify, so it works without a login once the setlists exist.
+You need to have [fetched](fetching.md) the playlists first, and the backend has to be installed (see [SomeDL](backends.md#somedl)). Downloading itself doesn't read your Spotify or YouTube Music library, so it works without a login once the setlists exist (except for songs that [need the YouTube login](#when-a-song-fails)).
 
 Plain `spotarchive` downloads too, right after fetching, and then [fixes the metadata](metadata.md). The backend, the fallback and their settings (audio format, folder structure) are set in the [configuration file](configuration.md#download).
 
 ## What gets downloaded
 
-Every playlist that is currently selected and has been fetched is processed. For each one, Spotarchive reads its `setlist.csv`, works out which songs are [already there](#skipping-songs-you-already-have) and asks the backend for the rest, [several songs at once](#several-songs-at-once) by default. At the end it sums up every playlist and the whole run:
+Every playlist that is currently selected and has been fetched is processed, on the [chosen site or sites](fetching.md#choosing-a-site). When one run includes playlists of both sites, each playlist's name is followed by `(Spotify)` or `(YouTube Music)`. For each one, Spotarchive reads its `setlist.csv`, works out which songs are [already there](#skipping-songs-you-already-have) and asks the backend for the rest, [several songs at once](#several-songs-at-once) by default. At the end it sums up every playlist and the whole run:
 
 ```text
 ✔ Road Trip: 11 downloaded, 30 already there
@@ -63,19 +64,26 @@ With one thread (`-t 1`, or `threads = 1`) Spotarchive shows the backend's own o
 
 With SomeDL, its own colored output shows each song's search, metadata and download progress. Backends that don't print anything get a progress bar instead.
 
-Songs end up directly in the playlist folder, named the way the backend names them. SomeDL uses `Artist - Song.mp3`, with the artist and title it found on YouTube Music, which can differ slightly from Spotify's. With SomeDL's [`flat = false`](configuration.md#backendssomedl) they go into subfolders of the playlist folder instead, following SomeDL's own output template.
+Songs end up directly in the playlist folder, named the way the backend names them. SomeDL uses `Artist - Song.mp3`, with the artist and title it found on YouTube Music, which can differ slightly from the setlist's. With SomeDL's [`flat = false`](configuration.md#backendssomedl) they go into subfolders of the playlist folder instead, following SomeDL's own output template.
 
 ```text
 data/
 ├── session.json
-└── Road Trip/
-    ├── setlist.csv
-    ├── .downloads.json
-    ├── Example Artist - Example Song.mp3
-    └── Another Artist - Another Song.mp3
+└── spotify/
+    └── Road Trip/
+        ├── setlist.csv
+        ├── .downloads.json
+        ├── Example Artist - Example Song.mp3
+        └── Another Artist - Another Song.mp3
 ```
 
-A song that appears twice in a playlist is downloaded once.
+YouTube Music playlists look the same, in `ytmusic/` (see [folders](fetching.md#folders)).
+
+A song that appears twice in a playlist is downloaded once. Each playlist folder is handled on its own, so a song that is in several playlists, on one site or both, is saved in each of their folders.
+
+### YouTube Music songs
+
+A song from a YouTube Music playlist has its own link in the [setlist](fetching.md#the-setlistcsv-format) (`youtube_url`). SomeDL and yt-dlp download that link instead of searching by artist and title, so you get the exact track that is in your playlist. yt-dlp's [`search_results` and `length_tolerance`](configuration.md#backendsytdlp) settings don't apply to these songs. Live streams are still skipped.
 
 ## Skipping songs you already have
 
@@ -86,11 +94,11 @@ Before downloading, Spotarchive checks each song of the setlist against the play
 
 So running `spotarchive --download` again only fetches what's new since last time, plus anything that failed or that you deleted.
 
-Songs removed from a Spotify playlist are not deleted from its folder.
+Songs removed from a playlist are not deleted from its folder.
 
 ### The `.downloads.json` record
 
-Because backends name files after what *they* found, the file name alone can't always tell which setlist row a file belongs to. Each playlist folder therefore keeps a small record, `.downloads.json`, mapping every downloaded song (by its Spotify link) to the backend that downloaded it, its files and, once its [metadata was fixed](metadata.md#what-gets-recorded), who tagged it:
+Because backends name files after what *they* found, the file name alone can't always tell which setlist row a file belongs to. Each playlist folder therefore keeps a small record, `.downloads.json`, mapping every downloaded song (by its Spotify or YouTube Music link) to the backend that downloaded it, its files and, once its [metadata was fixed](metadata.md#what-gets-recorded), who tagged it:
 
 ```json
 {
@@ -143,13 +151,15 @@ spotarchive -d -t 4 "https://..."                           # 4 items at once
 - **Backend:** links are always downloaded with [yt-dlp](backends.md#yt-dlp), whatever `backend` and `fallback` say, so SomeDL isn't used. The `executable`, `audio_format` and `extra_args` settings of [`[backends.ytdlp]`](configuration.md#backendsytdlp) apply; `search_results` and `length_tolerance` don't.
 - **Running it again** with the same link downloads only the items that are new, failed or deleted. This goes by the folder's [download record](#the-downloadsjson-record), keyed by each item's link, not by file names. So the same video imported on its own and as part of a playlist is saved in both folders, and deleting a record makes the next import download another copy.
 
-Importing doesn't use Spotify, so it needs no login or fetched playlists. A [YouTube login](authentication.md#logging-in-to-youtube-optional) is used if you have one. [Threads](#several-songs-at-once), [failures](#when-a-song-fails) and the [log file](#the-log-file) work as for setlists. `-d LINK` can't be combined with `--fetch`, `--login`, `--meta` or `--update`.
+Importing doesn't use Spotify, so it needs no login or fetched playlists. A [YouTube login](authentication.md#logging-in-to-youtube-optional) is used if you have one. [Threads](#several-songs-at-once), [failures](#when-a-song-fails) and the [log file](#the-log-file) work as for setlists. `-d LINK` can't be combined with `--fetch`, `--login`, `--meta` or `--update`. The words `spotify`, `youtube` and `all` after `-d` aren't links: they [choose a site](fetching.md#choosing-a-site).
 
 ### The import folder and playlists
 
-When [`import_dir`](configuration.md#import_dir) is inside the download folder, the folder directly in the download folder that is or holds it (`imports` by default; `music` for `import_dir = "music/links"`) is never used for a Spotify playlist's folder: a playlist named like that gets [its ID appended](fetching.md#folders). If a playlist already has that folder, from before imports or before you changed the setting, importing is refused until the next `spotarchive --fetch` has moved the playlist, with its files, out of it. If the playlist is no longer in your library, rename or move the folder yourself.
+By default, imports go to `imports` in the download folder, next to the [site folders](configuration.md#spotify_dir-and-yt_dir), so they never clash with a playlist.
 
-An `import_dir` outside the download folder reserves no playlist folder name. In either case, a folder that holds a `setlist.csv` is never imported into.
+You can also put [`import_dir`](configuration.md#import_dir) inside a site folder, for example `import_dir = "spotify/imports"` (relative to the download folder). The folder directly in the site folder that is or holds it (`imports` here; `music` for `spotify/music/links`) is then never used for a playlist of that site: a playlist named like that gets [its ID appended](fetching.md#folders). If a playlist already has that folder, from before you changed the setting, importing is refused until the next fetch of that site has moved the playlist, with its files, out of it. If the playlist is no longer in your library, rename or move the folder yourself.
+
+A folder that holds a `setlist.csv` is never imported into.
 
 ## Fixing a wrong match
 
@@ -167,7 +177,7 @@ Put both in quotes (links often contain `&`). The audio at the link is downloade
 
 ### Which files are replaced
 
-Every folder in the download folder is searched, including playlists that aren't currently selected and [imports](#importing-a-link), with their subfolders, plus files lying directly in the download folder. An [`import_dir`](configuration.md#import_dir) outside the download folder isn't searched. Folders whose name starts with `.` are skipped. Case is ignored, and characters that aren't allowed in file names count as `_`. A copy is:
+Every folder in the download folder is searched, including the playlists of both sites (also ones that aren't currently selected) and [imports](#importing-a-link), with their subfolders, plus files lying directly in the download folder. A [`spotify_dir`, `yt_dir`](configuration.md#spotify_dir-and-yt_dir) or [`import_dir`](configuration.md#import_dir) outside the download folder isn't searched. Folders whose name starts with `.` are skipped. Case is ignored, and characters that aren't allowed in file names count as `_`. A copy is:
 
 - **The song in a setlist.** `"Artist Name - Song Name"` is compared with each `setlist.csv` row (the artist can be the first one or all of them, as for [skipping](#skipping-songs-you-already-have)). Its files come from the [download record](#the-downloadsjson-record), so they are found even when the backend named them after the wrong track it found. If different versions of a song in your playlists share that artist and title, they all get your link's audio.
 - **A file named like that**, with or without a setlist.

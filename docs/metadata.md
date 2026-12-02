@@ -6,9 +6,10 @@ Metadata cleanup gives the songs in your playlist folders proper tags (title, ar
 spotarchive --meta      # fix the tags of the downloaded songs
 spotarchive -dm         # download what's missing, then fix the tags
 spotarchive -fndm       # fetch the previous selection, download, fix the tags
+spotarchive -m youtube  # YouTube Music playlists only (or: spotify, all)
 ```
 
-Plain `spotarchive` runs it too, after downloading. [Imported links](#imported-links) are tagged as they download, and `--meta` leaves them alone. It works on every selected playlist that has been [fetched](fetching.md), and on the songs of its `setlist.csv` that are in the folder: the ones Spotarchive [downloaded](downloading.md) and the ones it [recognizes by name](downloading.md#skipping-songs-you-already-have), such as files you added yourself. It doesn't talk to Spotify.
+Plain `spotarchive` runs it too, after downloading. [Imported links](#imported-links) are tagged as they download, and `--meta` leaves them alone. It works on every selected playlist that has been [fetched](fetching.md) on the [chosen site or sites](fetching.md#choosing-a-site), and on the songs of its `setlist.csv` that are in the folder: the ones Spotarchive [downloaded](downloading.md) and the ones it [recognizes by name](downloading.md#skipping-songs-you-already-have), such as files you added yourself. It doesn't read your Spotify or YouTube Music library.
 
 When some downloads fail during `-dm` or plain `spotarchive`, the metadata of the songs that did download is still fixed; the run then ends with the download error.
 
@@ -19,7 +20,7 @@ The tags come from one of two places, chosen with [`source` in `[metadata]`](con
 | `source` | Tags come from | Good for |
 | --- | --- | --- |
 | `"backend"` (default) | The download helper's own metadata. SomeDL looks songs up on YouTube Music, MusicBrainz, Genius and Deezer and also adds cover art, lyrics, track numbers and genre. yt-dlp finds no metadata and uses the setlist's. | The richest tags. |
-| `"setlist"` | Spotify's metadata in the playlist's `setlist.csv`: title, all artists, album and release date. Other tags already in the file (cover art, lyrics, ...) are kept. | Tags that match exactly what you see on Spotify. |
+| `"setlist"` | The metadata in the playlist's `setlist.csv`, from Spotify or YouTube Music: title, all artists, album and release date. [YouTube Music setlists](fetching.md#youtube-music) have no release date. Other tags already in the file (cover art, lyrics, ...) are kept. | Tags that match the playlist's own information. |
 
 ```toml
 [metadata]
@@ -30,7 +31,7 @@ source = "setlist"
 
 Download helpers that tag their own downloads, like SomeDL, have already done the work for the songs they downloaded, so those are left alone. Only the other songs (files you added yourself, or that another backend downloaded) are handed to the helper.
 
-With SomeDL, each such file is run through [`somedl import`](https://github.com/ChemistryGull/SomeDL) in its *update* mode: SomeDL searches for the song by the setlist's first artist and title (`Artist - Song`, the same search it downloads with), then rewrites the file's tags. The file keeps its name and place; SomeDL's import cache and download report are not left in the folder. A song SomeDL can't identify is reported as failed.
+With SomeDL, each such file is run through [`somedl import`](https://github.com/ChemistryGull/SomeDL) in its *update* mode: SomeDL searches for the song by the setlist's first artist and title (`Artist - Song`, the search it downloads Spotify songs with; this is also how a YouTube Music song's file is looked up, not by its link), then rewrites the file's tags. The file keeps its name and place; SomeDL's import cache and download report are not left in the folder. A song SomeDL can't identify is reported as failed.
 
 With a [fallback backend](backends.md#fallback-backend), each song goes to the backend that downloaded it (from the [download record](downloading.md#the-downloadsjson-record)) first, and to the other one if that one fails; songs neither downloaded (added by hand) go to the main backend first. So songs [yt-dlp](backends.md#yt-dlp) downloaded keep the setlist's tags rather than being looked up by SomeDL, and a song SomeDL can't identify still gets the setlist's tags from yt-dlp. A song only fails when every backend fails; the reason then lists each one's.
 
@@ -38,7 +39,7 @@ If the configured backends can't tag files at all, Spotarchive says so and uses 
 
 ### `setlist`
 
-Writes the tags with [mutagen](https://mutagen.readthedocs.io/), which handles MP3, M4A, FLAC, Ogg Vorbis and Opus. A file is only rewritten when one of its tags differs from the setlist, so running it again is quick and changes nothing. Multiple artists are stored as separate values of the artist tag. Empty setlist fields (Liked Songs have no album date, for example) are skipped rather than erased.
+Writes the tags with [mutagen](https://mutagen.readthedocs.io/), which handles MP3, M4A, FLAC, Ogg Vorbis and Opus. A file is only rewritten when one of its tags differs from the setlist, so running it again is quick and changes nothing. Multiple artists are stored as separate values of the artist tag. Empty setlist fields (Spotify's Liked Songs have no album date, for example) are skipped rather than erased.
 
 ## Songs you replaced
 
