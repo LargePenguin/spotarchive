@@ -11,6 +11,7 @@ import base64
 from pathlib import Path
 
 from spotarchive.backends.base import Song, TaggingFailed
+from spotarchive.files import retry_locked
 
 # Formats setlist tags can be written to.
 TAGGABLE_EXTENSIONS = frozenset({".mp3", ".m4a", ".mp4", ".flac", ".ogg", ".opus"})
@@ -30,7 +31,7 @@ def write_tags(path: Path, tags: dict[str, list[str]]) -> bool:
     """Set *tags* (mutagen's "easy" names) on *path*; False when it already had them."""
     import mutagen
 
-    try:
+    def write() -> bool:
         audio = mutagen.File(path, easy=True)
         if audio is None:
             raise TaggingFailed(f"{path.suffix or 'this file type'} files can't be tagged")
@@ -42,10 +43,13 @@ def write_tags(path: Path, tags: dict[str, list[str]]) -> bool:
         for key, values in changes.items():
             audio[key] = values
         audio.save()
+        return True
+
+    try:
+        return retry_locked(write)
     # TypeError: formats without "easy" tag names, like WAV, refuse plain text.
     except (mutagen.MutagenError, OSError, TypeError) as exc:
         raise TaggingFailed(f"couldn't tag {path.name}: {exc}") from exc
-    return True
 
 
 def embed_cover(path: Path, jpeg: bytes) -> None:
@@ -61,22 +65,27 @@ def embed_cover(path: Path, jpeg: bytes) -> None:
     picture.type = 3  # front cover
     picture.mime = "image/jpeg"
     picture.data = jpeg
-    try:
+    def write() -> bool:
         audio = mutagen.File(path)
-        if isinstance(audio, (MP3, MP4, FLAC, OggFileType)):
-            if audio.tags is None:
-                audio.add_tags()
-            if isinstance(audio, MP3):
-                audio.tags.delall("APIC")
-                audio.tags.add(APIC(encoding=3, mime=picture.mime, type=picture.type, desc="Cover", data=jpeg))
-            elif isinstance(audio, MP4):
-                audio["covr"] = [MP4Cover(jpeg, imageformat=MP4Cover.FORMAT_JPEG)]
-            elif isinstance(audio, FLAC):
-                audio.clear_pictures()
-                audio.add_picture(picture)
-            else:
-                audio["metadata_block_picture"] = [base64.b64encode(picture.write()).decode("ascii")]
-            audio.save()
+        if not isinstance(audio, (MP3, MP4, FLAC, OggFileType)):
+            return False
+        if audio.tags is None:
+            audio.add_tags()
+        if isinstance(audio, MP3):
+            audio.tags.delall("APIC")
+            audio.tags.add(APIC(encoding=3, mime=picture.mime, type=picture.type, desc="Cover", data=jpeg))
+        elif isinstance(audio, MP4):
+            audio["covr"] = [MP4Cover(jpeg, imageformat=MP4Cover.FORMAT_JPEG)]
+        elif isinstance(audio, FLAC):
+            audio.clear_pictures()
+            audio.add_picture(picture)
+        else:
+            audio["metadata_block_picture"] = [base64.b64encode(picture.write()).decode("ascii")]
+        audio.save()
+        return True
+
+    try:
+        if retry_locked(write):
             return
     except (mutagen.MutagenError, OSError) as exc:
         raise TaggingFailed(f"couldn't add cover art to {path.name}: {exc}") from exc

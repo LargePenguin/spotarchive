@@ -43,6 +43,7 @@ from spotarchive.backends.util import (
     is_terminal,
     safe_name,
 )
+from spotarchive.files import retry_locked
 
 INSTALL_HINT = (
     'Install it with `pip install "spotarchive[somedl]"` (or `pipx install somedl`). '
@@ -190,7 +191,7 @@ class SomeDLBackend(DownloadBackend):
         staging = Path(tempfile.mkdtemp(prefix=".somedl-import-", dir=file.parent))
         staged = staging / f"{safe_name(song_query(song))}{file.suffix.lower()}"
         try:
-            file.rename(staged)
+            retry_locked(lambda: file.rename(staged))
         except OSError as exc:
             staging.rmdir()
             raise TaggingFailed(f"couldn't move {file.name}: {exc}") from exc
@@ -215,7 +216,10 @@ class SomeDLBackend(DownloadBackend):
             if result.returncode != 0 or not any(Path(line).name == staged.name for line in handled):
                 raise TaggingFailed(f"SomeDL couldn't identify the song{_last_line(result.stdout)}")
         finally:
-            staged.rename(file)
+            try:
+                retry_locked(lambda: staged.rename(file))
+            except OSError as exc:
+                raise TaggingFailed(f"couldn't move {file.name} back; it is now {staged}: {exc}") from exc
             shutil.rmtree(staging, ignore_errors=True)
 
 
@@ -272,7 +276,7 @@ def _move_into(staging: Path, folder: Path, audio: list[Path], events: DownloadE
         target = directory / name
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            _place(p, target)
+            retry_locked(lambda: _place(p, target))
         except OSError as exc:
             raise DownloadFailed(f"couldn't move {target.name} into the playlist folder: {exc}") from exc
         if p in audio:
