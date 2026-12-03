@@ -128,6 +128,15 @@ A song can fail when the backend can't find it or its download breaks. With a [f
 
 Failed songs aren't recorded, so the next `spotarchive --download` tries exactly those again (plus anything new). The [log file](#the-log-file) says why each one failed. Songs YouTube marks as age-restricted only download with a [YouTube login](authentication.md#logging-in-to-youtube-optional): run `spotarchive --login youtube`, then download again. For SomeDL error messages (HTTP 403, Deno, lyrics), see [troubleshooting SomeDL](backends.md#troubleshooting). Spotarchive exits with code `1` when any song or playlist failed, `130` when cancelled.
 
+### "Access is denied" on Windows
+
+`[WinError 5] Access is denied` (or `[Errno 13] Permission denied`) means Windows wouldn't let Spotarchive move or tag a file. Often another program has it open for a moment: a virus scanner or the search indexer looking at the new file, a cloud sync client, or a media player or library that watches the folder. Spotarchive retries for about 12 seconds before giving up. If the error stays:
+
+- Close programs that play or watch the music folder, or pause syncing, and download again.
+- Check your virus scanner's history, including Windows' *Controlled folder access*, for blocked actions by Python or SomeDL, and allow them or exclude the [data folder](configuration.md).
+- Check that the file named in the error, and its folder, aren't read-only and that your user may write to them.
+- If it only happens with several songs at once, try [`--threads 1`](#one-song-at-a-time).
+
 > [!TIP]
 > Downloading hundreds of songs quickly can get your IP temporarily blocked by YouTube. If that happens, wait a while and run `spotarchive --download` again; it picks up where it stopped.
 

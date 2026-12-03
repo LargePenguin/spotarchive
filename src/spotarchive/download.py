@@ -26,6 +26,7 @@ from typing import Callable, Sequence, Union
 
 from spotarchive.backends import DownloadBackend, DownloadEvents, DownloadFailed, Song
 from spotarchive.downloadlog import DownloadLog
+from spotarchive.files import retry_locked
 from spotarchive.session import SessionStore
 from spotarchive.setlist import SETLIST_FILENAME, read_setlist
 
@@ -129,7 +130,7 @@ def save_record(folder: Path, songs: dict[str, dict]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        os.replace(tmp, folder / RECORD_FILENAME)
+        retry_locked(lambda: os.replace(tmp, folder / RECORD_FILENAME))
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

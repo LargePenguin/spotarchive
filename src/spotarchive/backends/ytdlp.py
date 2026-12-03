@@ -59,6 +59,7 @@ from spotarchive.backends.util import (
     safe_name,
 )
 from spotarchive.backends.ytinfo import TrackInfo, track_info
+from spotarchive.files import retry_locked
 from spotarchive.tags import embed_cover, write_setlist_tags, write_tags
 
 INSTALL_HINT = 'Install it with `pip install "yt-dlp[default,deno]"`. See docs/backends.md#yt-dlp.'
@@ -314,7 +315,7 @@ class YtDlpBackend(DownloadBackend):
                 target = folder / fit_name(folder, name, keep=keep)
                 number += 1
             try:
-                os.replace(audio, target)
+                retry_locked(lambda: os.replace(audio, target))
             except OSError as exc:
                 raise DownloadFailed(f"couldn't move {target.name} into the folder: {exc}") from exc
         return target

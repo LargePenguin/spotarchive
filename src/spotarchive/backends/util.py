@@ -14,6 +14,7 @@ from typing import Iterator
 from urllib.parse import urlsplit
 
 from spotarchive.backends.base import DownloadFailed
+from spotarchive.files import retry_locked
 from spotarchive.session import YouTubeSession
 
 # Windows: MAX_PATH is 260 including the terminating NUL; file names are limited to 255 UTF-16 units.
@@ -119,7 +120,7 @@ def move_into(staging: Path, folder: Path, audio: list[Path], everything: bool =
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             # The caller already decided this song is missing: replace what's there.
-            os.replace(p, target)
+            retry_locked(lambda: os.replace(p, target))
         except OSError as exc:
             raise DownloadFailed(f"couldn't move {target.name} into the playlist folder: {exc}") from exc
         if p in audio:
